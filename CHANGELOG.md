@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed
+- Update github/codeql-action action to v4.39.5
 - Update softprops/action-gh-release action to v3.0.5
 - Update sigstore/cosign-installer action to v4.1.4
 - Update dependency sigstore/cosign to v3.1.6
