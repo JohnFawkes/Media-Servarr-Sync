@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [v0.29.1] - 2026-11-30
 
 ### Fixed
 - **TV syncs failed, and blocked the queue, on long-running shows** — after scanning, the app asked Plex to analyze the item it had found, which for TV is the whole show, so one new episode of a series like The Simpsons made Plex analyze 750+ episodes. That outlasted `PLEX_TIMEOUT`, and the timeout was treated like a failed scan: the folder was rescanned twice more and the sync was finally recorded as failed, even though Plex had already picked the episode up. With a 300s timeout that held the sync queue for about 17 minutes. Only the episodes a sync imported are analyzed now, once, after the scan; a manual scan, or an episode Plex hasn't added yet, is left to Plex's own media analysis. A failed or slow analysis is logged and no longer fails the sync. Each finished sync is also logged (`[DONE] Synced` or `[DONE] Failed`), so the log shows when it completes.
