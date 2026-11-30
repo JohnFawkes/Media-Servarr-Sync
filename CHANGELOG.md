@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- **TV syncs failed, and blocked the queue, on long-running shows** — after scanning, the app asked Plex to analyze the item it had found, which for TV is the whole show, so one new episode of a series like The Simpsons made Plex analyze 750+ episodes. That outlasted `PLEX_TIMEOUT`, and the timeout was treated like a failed scan: the folder was rescanned twice more and the sync was finally recorded as failed, even though Plex had already picked the episode up. With a 300s timeout that held the sync queue for about 17 minutes. Only the episodes a sync imported are analyzed now, once, after the scan; a manual scan, or an episode Plex hasn't added yet, is left to Plex's own media analysis. A failed or slow analysis is logged and no longer fails the sync. Each finished sync is also logged (`[DONE] Synced` or `[DONE] Failed`), so the log shows when it completes.
+- **A failure fixed by a retry still looked failed** — the Sync tab showed `↻ retried` on the original entry whatever the retry's result, so a successful retry left a red entry behind. The original now shows the outcome: `✓ fixed by retry` with a hollow green dot, or `✗ retry failed`, and `↻ retrying…` while it runs. Retrying a failed retry carries the link back to the original failure, so it shows as fixed once any retry in the chain succeeds.
+
 ### Changed
 - Update softprops/action-gh-release action to v3.0.5
 - Update sigstore/cosign-installer action to v4.1.4
