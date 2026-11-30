@@ -708,6 +708,7 @@ class SyncHistory:
                 conn.execute("ALTER TABLE sync_history ADD COLUMN raw_path TEXT DEFAULT ''")
             if 'retry_of' not in existing:
                 conn.execute("ALTER TABLE sync_history ADD COLUMN retry_of INTEGER DEFAULT 0")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_retry_of ON sync_history(retry_of)")
             conn.commit()
 
     def set_retention(self, retention_days: int):
@@ -764,12 +765,17 @@ class SyncHistory:
                 if profile_filter:
                     conditions.append("quality_profile = ?")
                     params.append(profile_filter)
-                # `retried`: a later row records a retry of this one, so the
-                # Sync tab shows that instead of offering another retry.
+                # retry_status: outcome of the latest retry made after this row,
+                # or None. Retries point at the chain's original failure, so it
+                # shows the final result; the direct-link match covers rows from
+                # v0.29.0, which pointed at whichever entry was clicked.
                 query = (
                     "SELECT id, ts, label, path, status, error, duration_s, episode, quality,"
                     " custom_formats, quality_profile, raw_path, retry_of,"
-                    " EXISTS(SELECT 1 FROM sync_history r WHERE r.retry_of = sync_history.id) AS retried"
+                    " (SELECT r.status FROM sync_history r"
+                    "  WHERE (r.retry_of = sync_history.id"
+                    "         OR (sync_history.retry_of > 0 AND r.retry_of = sync_history.retry_of))"
+                    "    AND r.id > sync_history.id ORDER BY r.id DESC LIMIT 1) AS retry_status"
                     " FROM sync_history"
                 )
                 if conditions:
@@ -787,7 +793,10 @@ class SyncHistory:
                 row = conn.execute(
                     "SELECT id, ts, label, path, status, error, episode, quality,"
                     " custom_formats, quality_profile, raw_path, retry_of,"
-                    " EXISTS(SELECT 1 FROM sync_history r WHERE r.retry_of = sync_history.id) AS retried"
+                    " (SELECT r.status FROM sync_history r"
+                    "  WHERE (r.retry_of = sync_history.id"
+                    "         OR (sync_history.retry_of > 0 AND r.retry_of = sync_history.retry_of))"
+                    "    AND r.id > sync_history.id ORDER BY r.id DESC LIMIT 1) AS retry_status"
                     " FROM sync_history WHERE id = ?", (entry_id,)).fetchone()
                 return dict(row) if row else None
 
@@ -1711,6 +1720,7 @@ def sync_worker():
                 # and — under the default NOTIFY_ON=error — sent no alert at all.
                 raise RuntimeError("Plex is not reachable, no scan was performed")
 
+            item = None
             for attempt in range(1, 4):
                 try:
                     library = plex_instance.library.sectionByID(task.section_id)
@@ -1719,11 +1729,7 @@ def sync_worker():
 
                     time.sleep(20)
                     item = _find_plex_item(plex_instance, library, task)
-
-                    if item:
-                        log.info("[%s] [METADATA] Found '%s', analyzing...", task.label, item.title)
-                        item.analyze()
-                    else:
+                    if not item:
                         log.warning("[%s] [METADATA] Item not found in library DB.", task.label)
                     break
 
@@ -1739,6 +1745,12 @@ def sync_worker():
                     else:
                         raise
 
+            # Outside the retry loop on purpose: analysis is a follow-up
+            # request, so a slow one must not rescan the folder or fail a
+            # scan that already worked.
+            if item:
+                _analyze_imported(item, task)
+
         except Exception as exc:
             status = "error"
             error_msg = str(exc)
@@ -1750,6 +1762,8 @@ def sync_worker():
                     _cooldown[task.mapped_folder] = time.monotonic() + SYNC_COOLDOWN
 
             duration = round(time.monotonic() - start, 1)
+            log.info("[%s] [DONE] %s in %.1fs: %s", task.label,
+                     "Synced" if status == "ok" else "Failed", duration, task.mapped_folder)
             entry = {
                 "ts": now_local().isoformat(),
                 "label": task.label,
@@ -1852,6 +1866,60 @@ def _find_plex_item(plex_instance, library, task: SyncTask):
         time.sleep(20)
 
     return None
+
+
+def _episode_filenames(ep_str: str) -> list:
+    """The file names in a task's episode field, whichever format it holds."""
+    if not ep_str:
+        return []
+    try:
+        parsed = json.loads(ep_str)
+    except (json.JSONDecodeError, ValueError):
+        parsed = None
+    if isinstance(parsed, list):
+        names = [e.get('f', '') if isinstance(e, dict) else e for e in parsed]
+        return [n for n in names if isinstance(n, str) and n]
+    if re.fullmatch(r'\d+ episodes?', ep_str.strip()):
+        return []                       # only a count was recorded
+    return [ep_str]
+
+
+def _analyze_imported(item, task: SyncTask) -> None:
+    """Ask Plex to analyze what this sync imported. Best effort: never fails it.
+
+    For TV, `item` is the whole show, and analyzing a show makes Plex analyze
+    every episode it has. On a long-running series that takes minutes, long
+    enough to hit PLEX_TIMEOUT, and the timeout used to fail the sync and
+    rescan the folder twice more although the scan had worked. So only the
+    episodes whose files this sync was about are analyzed. With none known (a
+    manual scan, a count-only batch), Plex's own media analysis covers them.
+    """
+    try:
+        if getattr(item, 'type', '') == 'show':
+            wanted = {os.path.basename(n.replace('\\', '/')).lower()
+                      for n in _episode_filenames(task.episode)}
+            if not wanted:
+                log.info("[%s] [METADATA] Found '%s'; no specific episodes to analyze, "
+                         "leaving that to Plex", task.label, item.title)
+                return
+            targets = [ep for ep in item.episodes()
+                       if any(os.path.basename((loc or '').replace('\\', '/')).lower() in wanted
+                              for loc in getattr(ep, 'locations', []) or [])]
+            if not targets:
+                log.info("[%s] [METADATA] Found '%s', but not the imported episode files yet; "
+                         "skipping analysis", task.label, item.title)
+                return
+        else:
+            targets = [item]
+        for target in targets:
+            name = item.title
+            if target is not item:
+                name = f"{item.title} {getattr(target, 'seasonEpisode', '') or target.title}"
+            log.info("[%s] [METADATA] Analyzing '%s'", task.label, name)
+            target.analyze()
+    except Exception as exc:
+        log.warning("[%s] [METADATA] Analysis request failed; the scan itself succeeded: %s",
+                    task.label, exc)
 
 
 # ---------------------------------------------------------------------------
@@ -2777,7 +2845,7 @@ def manual_webhook():
     with _in_flight_lock:
         retrying = {t.retry_of for t in _in_flight.values() if t.retry_of}
     for item in recent:
-        item['retrying'] = item.get('id') in retrying
+        item['retrying'] = (item.get('retry_of') or item.get('id')) in retrying
         display, ep_list, ep_rich = _parse_episode_field(item.get('episode', ''))
         item['episode_display'] = display
         item['episode_list'] = ep_list
@@ -2838,10 +2906,12 @@ def api_retry_sync(entry_id):
                         "message": "That sync is no longer in the history"}), 404
     if entry["status"] != "error":
         return jsonify({"status": "error", "message": "Only failed syncs can be retried"}), 400
-    if entry["retried"]:
+    if entry["retry_status"] is not None:
         # The button is gone once a retry is recorded; a stale page can still send it.
         return jsonify({"status": "error",
                         "message": "Already retried — the result is further up the history"}), 409
+    # Retries of a retry point at the original failure, so it shows the outcome.
+    root = entry.get("retry_of") or entry_id
 
     raw_path = entry.get("raw_path") or ""
     if not raw_path and USE_RCLONE:
@@ -2856,7 +2926,7 @@ def api_retry_sync(entry_id):
                              quality=entry.get("quality") or "",
                              custom_formats=entry.get("custom_formats") or "",
                              quality_profile=entry.get("quality_profile") or "",
-                             retry_of=entry_id, premapped=not raw_path)
+                             retry_of=root, premapped=not raw_path)
     status = result.get("status")
     if status == "queued":
         log.info("[%s] [RETRY] Queued retry of failed sync #%d: %s",
