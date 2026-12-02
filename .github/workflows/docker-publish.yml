@@ -35,6 +35,9 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      # Set only when this run cut a release (push to main/master).
+      version: ${{ steps.promote.outputs.VERSION }}
     permissions:
       contents: write # CHANGED: Required to create tags and releases
       packages: write
@@ -384,3 +387,19 @@ jobs:
           sarif_file: trivy-results.sarif
           ref: ${{ github.ref }}
           sha: ${{ github.sha }}
+
+  # Builds the companion app from the new tag and attaches the signed APK to
+  # the release created above.
+  android-apk:
+    needs: build
+    if: needs.build.outputs.version != ''
+    permissions:
+      contents: write
+    uses: ./.github/workflows/android.yml
+    with:
+      release-tag: ${{ needs.build.outputs.version }}
+    secrets:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}

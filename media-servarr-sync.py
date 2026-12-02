@@ -27,6 +27,7 @@ import sqlite3
 import ipaddress
 import math
 import secrets as _secrets
+import hashlib
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import wraps
@@ -42,7 +43,7 @@ except ImportError:                       # pragma: no cover - optional dependen
     apprise = None
 
 from flask import Flask, request, jsonify, render_template, session, redirect, url_for, make_response, send_file, \
-    has_request_context
+    has_request_context, Blueprint, g as flask_g
 from flask.sessions import SecureCookieSessionInterface
 from flask_wtf.csrf import CSRFProtect
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -747,8 +748,11 @@ class SyncHistory:
 
     def get_recent(self, limit: int = 50, offset: int = 0,
                    search: str = "", status_filter: str = "",
-                   quality_filter: str = "", profile_filter: str = "") -> list:
-        """Get recent entries with optional path search and status filter."""
+                   quality_filter: str = "", profile_filter: str = "", after_id: int = 0) -> list:
+        """Get recent entries with optional path search and status filter.
+
+        after_id: only rows newer than this id — the companion app uses it to
+        find failures it hasn't notified about yet."""
         with self._lock:
             with sqlite3.connect(self._db_path) as conn:
                 conn.row_factory = sqlite3.Row
@@ -765,6 +769,9 @@ class SyncHistory:
                 if profile_filter:
                     conditions.append("quality_profile = ?")
                     params.append(profile_filter)
+                if after_id:
+                    conditions.append("id > ?")
+                    params.append(after_id)
                 # retry_status: outcome of the latest retry made after this row,
                 # or None. Retries point at the chain's original failure, so it
                 # shows the final result; the direct-link match covers rows from
@@ -801,7 +808,7 @@ class SyncHistory:
                 return dict(row) if row else None
 
     def count(self, search: str = "", status_filter: str = "",
-              quality_filter: str = "", profile_filter: str = "") -> int:
+              quality_filter: str = "", profile_filter: str = "", after_id: int = 0) -> int:
         """Get total number of entries matching optional search and status filter."""
         with self._lock:
             with sqlite3.connect(self._db_path) as conn:
@@ -818,6 +825,9 @@ class SyncHistory:
                 if profile_filter:
                     conditions.append("quality_profile = ?")
                     params.append(profile_filter)
+                if after_id:
+                    conditions.append("id > ?")
+                    params.append(after_id)
                 query = "SELECT COUNT(*) FROM sync_history"
                 if conditions:
                     query += " WHERE " + " AND ".join(conditions)
@@ -2660,10 +2670,8 @@ def login():
                            next_url=request.args.get('next', ''))
 
 
-@app.route('/auth/plex/start', methods=['POST'])
-@csrf.exempt
-def auth_plex_start():
-    """Create a Plex.tv PIN and return the auth URL for the login popup."""
+def _create_plex_pin():
+    """Create a Plex.tv PIN. Returns ((id, auth_url), None) or (None, error_response)."""
     try:
         r = requests.post(
             "https://plex.tv/api/v2/pins", params={"strong": "true"},
@@ -2677,12 +2685,12 @@ def auth_plex_start():
         data = r.json()
     except requests.RequestException as exc:
         log.error("[AUTH] Failed to create Plex PIN: %s", exc)
-        return jsonify({"error": "Could not reach plex.tv"}), 502
+        return None, (jsonify({"error": "Could not reach plex.tv"}), 502)
 
     pin_id, pin_code = data.get("id"), data.get("code")
     if not pin_id or not pin_code:
         log.error("[AUTH] Unexpected plex.tv PIN response: %r", data)
-        return jsonify({"error": "Unexpected response from plex.tv"}), 502
+        return None, (jsonify({"error": "Unexpected response from plex.tv"}), 502)
 
     auth_url = (
         "https://app.plex.tv/auth#?"
@@ -2692,6 +2700,17 @@ def auth_plex_start():
             "context[device][product]": PLEX_IDENTIFIER,
         })
     )
+    return (pin_id, auth_url), None
+
+
+@app.route('/auth/plex/start', methods=['POST'])
+@csrf.exempt
+def auth_plex_start():
+    """Create a Plex.tv PIN and return the auth URL for the login popup."""
+    pin, error = _create_plex_pin()
+    if error:
+        return error
+    pin_id, auth_url = pin
     # Bind the PIN to this browser session. The poll endpoints will only look
     # up a PIN this same session created, so a caller can't walk plex.tv PIN
     # ids hunting for one someone else has already claimed.
@@ -3598,8 +3617,29 @@ def settings_page():
                         message = f"✓ Settings saved, but the test notification failed: {detail}"
                         msg_class = "warn"
 
+    if request.method == 'GET' and request.args.get('app_revoked'):
+        message, msg_class = "✓ Device signed out", "success"
     return render_template('settings.html', groups=_settings_view_model(),
-                            message=message, msg_class=msg_class)
+                            message=message, msg_class=msg_class,
+                            app_devices=_app_devices_view_model())
+
+
+def _app_devices_view_model() -> list:
+    """Companion-app sign-ins for the Settings page's Connected apps card."""
+    def fmt(ts):
+        return datetime.fromtimestamp(ts, LOCAL_TZ).strftime("%Y-%m-%d %H:%M") if ts else "never"
+    return [{"id": d["id"], "name": d["name"], "created": fmt(d["created_at"]),
+             "last_used": fmt(d["last_used_at"]), "last_ip": d["last_ip"] or ""}
+            for d in api_tokens.list()]
+
+
+@app.route('/settings/apps/<int:device_id>/revoke', methods=['POST'])
+@requires_auth
+def settings_revoke_app(device_id):
+    """Sign a companion-app device out; its token stops working immediately."""
+    if api_tokens.revoke(device_id):
+        log.info("[APP] Device #%d signed out from the Settings page", device_id)
+    return redirect(url_for('settings_page', app_revoked=1))
 
 
 @app.route('/api/plex/discover', methods=['POST'])
@@ -4041,6 +4081,379 @@ def _log_env():
         display = "***REDACTED***" if _REDACT_RE.search(name) else value
         log.info("  %-40s = %s", name, display)
     log.info("===================")
+
+
+# ---------------------------------------------------------------------------
+# Companion app API (/api/v1)
+# ---------------------------------------------------------------------------
+#
+# The Android app authenticates with a per-device bearer token instead of the
+# web UI's session cookie. Every /api/v1 route reads the token from the
+# Authorization header and nothing else: no cookie is ever consulted, so
+# CSRF doesn't apply and the blueprint is exempt from it. Where the web UI
+# already has a JSON endpoint, the v1 route calls that same handler without
+# its session check (`view.__wrapped__`), so the two can't drift apart.
+# Those handlers only read the session for demo mode, which a token request
+# never has; keep it that way.
+
+class ApiTokenStore:
+    """Per-device bearer tokens for the companion app, in settings.db.
+
+    Only a SHA-256 of each token is stored. Tokens are 32 random bytes, so a
+    fast hash is enough, and a copy of the database can't be replayed.
+    """
+    def __init__(self, db_path: str = "/data/settings.db"):
+        self._db_path = db_path
+        self._lock = threading.Lock()
+        os.makedirs(os.path.dirname(db_path), exist_ok=True)
+        with sqlite3.connect(self._db_path) as conn:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS api_tokens (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    token_hash TEXT NOT NULL UNIQUE,
+                    created_at REAL NOT NULL,
+                    last_used_at REAL,
+                    last_ip TEXT
+                )
+            """)
+            conn.commit()
+
+    @staticmethod
+    def _hash(token: str) -> str:
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    def create(self, name: str) -> tuple:
+        """Issue a token. Returns (id, token); the token is never stored."""
+        token = _secrets.token_urlsafe(32)
+        with self._lock, sqlite3.connect(self._db_path) as conn:
+            cur = conn.execute(
+                "INSERT INTO api_tokens (name, token_hash, created_at) VALUES (?, ?, ?)",
+                ((name or "Android device")[:100], self._hash(token), time.time()))
+            conn.commit()
+            return cur.lastrowid, token
+
+    def verify(self, token: str, ip: str = ""):
+        """The token's row as a dict, or None. Records when it was last used."""
+        if not token:
+            return None
+        with self._lock, sqlite3.connect(self._db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute("SELECT id, name, created_at, last_used_at FROM api_tokens"
+                               " WHERE token_hash = ?", (self._hash(token),)).fetchone()
+            if not row:
+                return None
+            now = time.time()
+            if not row["last_used_at"] or now - row["last_used_at"] > 60:   # not a write per request
+                conn.execute("UPDATE api_tokens SET last_used_at = ?, last_ip = ? WHERE id = ?",
+                             (now, ip or "", row["id"]))
+                conn.commit()
+            return dict(row)
+
+    def list(self) -> list:
+        with self._lock, sqlite3.connect(self._db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            return [dict(r) for r in conn.execute(
+                "SELECT id, name, created_at, last_used_at, last_ip FROM api_tokens ORDER BY id DESC")]
+
+    def revoke(self, token_id: int) -> bool:
+        with self._lock, sqlite3.connect(self._db_path) as conn:
+            cur = conn.execute("DELETE FROM api_tokens WHERE id = ?", (token_id,))
+            conn.commit()
+            return cur.rowcount > 0
+
+
+api_tokens = ApiTokenStore()
+
+
+class _LoginThrottle:
+    """Refuse further sign-in attempts from an address after repeated failures.
+
+    Keyed on the connecting address: X-Forwarded-For can't be trusted, so
+    behind a reverse proxy all clients share one bucket, and an attack can
+    lock the app out for the window. That's the cheaper failure.
+    """
+    def __init__(self, limit: int = 10, window_s: int = 600):
+        self.limit, self.window = limit, window_s
+        self._fails: dict = {}
+        self._lock = threading.Lock()
+
+    def _recent(self, key: str) -> list:
+        cutoff = time.monotonic() - self.window
+        recent = [t for t in self._fails.get(key, []) if t > cutoff]
+        self._fails[key] = recent
+        return recent
+
+    def blocked_for(self, key: str) -> int:
+        """Seconds until another attempt is allowed, or 0."""
+        with self._lock:
+            recent = self._recent(key)
+            if len(recent) < self.limit:
+                return 0
+            return max(1, int(recent[0] + self.window - time.monotonic()))
+
+    def failed(self, key: str):
+        with self._lock:
+            self._recent(key).append(time.monotonic())
+            if len(self._fails) > 1000:               # bounded: drop the stalest keys
+                for k in sorted(self._fails, key=lambda k: max(self._fails[k] or [0]))[:500]:
+                    self._fails.pop(k, None)
+
+    def succeeded(self, key: str):
+        with self._lock:
+            self._fails.pop(key, None)
+
+
+_app_login_throttle = _LoginThrottle()
+
+# Plex sign-in from the app: the web flow binds a PIN to the browser session,
+# which the app doesn't have, so the PIN is bound to a secret only the app
+# that started it holds. pin id -> (sha256(secret), expiry)
+_app_plex_pins: dict = {}
+_app_plex_pins_lock = threading.Lock()
+
+api_v1 = Blueprint("api_v1", __name__, url_prefix="/api/v1")
+
+
+def _api_error(http_status: int, message: str, **extra):
+    return jsonify({"error": message, **extra}), http_status
+
+
+def requires_token(f):
+    """Bearer-token auth for /api/v1. Never falls back to the session cookie."""
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+        if scheme.lower() != "bearer" or not token.strip():
+            return _api_error(401, "Sign in required")
+        row = api_tokens.verify(token.strip(), request.remote_addr or "")
+        if not row:
+            return _api_error(401, "This device has been signed out. Sign in again.")
+        flask_g.app_device = row
+        return f(*args, **kwargs)
+    return decorated
+
+
+def _issue_app_token(device_name: str) -> dict:
+    token_id, token = api_tokens.create(device_name)
+    log.info("[APP] Signed in: %s (device #%d)", (device_name or "Android device")[:100], token_id)
+    return {"token": token, "device_id": token_id}
+
+
+@api_v1.route("/info", methods=["GET"])
+def v1_info():
+    """Unauthenticated: lets the app confirm it found this server."""
+    return jsonify({"app": "media-servarr-sync", "api_version": 1,
+                    "plex_sign_in": bool(PLEX_TOKEN)})
+
+
+@api_v1.route("/auth/login", methods=["POST"])
+def v1_login():
+    data = request.get_json(silent=True) or {}
+    key = request.remote_addr or ""
+    wait = _app_login_throttle.blocked_for(key)
+    if wait:
+        resp = jsonify({"error": f"Too many failed sign-ins. Try again in {math.ceil(wait / 60)} min."})
+        resp.headers["Retry-After"] = str(wait)
+        return resp, 429
+    username = str(data.get("username", "")).strip()
+    password = str(data.get("password", ""))
+    user_ok = text_equal(username, MANUAL_USER)        # both always run: constant time
+    pass_ok = check_admin_password(password)
+    if not (user_ok and pass_ok):
+        _app_login_throttle.failed(key)
+        log.warning("[APP] Failed sign-in from %s", key or "unknown address")
+        return _api_error(401, "Invalid username or password")
+    _app_login_throttle.succeeded(key)
+    return jsonify(_issue_app_token(str(data.get("device_name", ""))))
+
+
+@api_v1.route("/auth/plex/start", methods=["POST"])
+def v1_plex_start():
+    """Start Plex sign-in. Only for a server that already has its Plex account
+    — unlike the web flow, the app never bootstraps PLEX_TOKEN."""
+    if not PLEX_TOKEN:
+        return _api_error(409, "This server isn't connected to Plex yet. "
+                               "Sign in with your username and password.")
+    pin, error = _create_plex_pin()
+    if error:
+        return error
+    pin_id, auth_url = pin
+    secret = _secrets.token_urlsafe(24)
+    with _app_plex_pins_lock:
+        now = time.monotonic()
+        for pid in [k for k, (_, exp) in _app_plex_pins.items() if exp < now]:
+            _app_plex_pins.pop(pid, None)
+        if len(_app_plex_pins) > 200:
+            return _api_error(503, "Too many sign-ins in progress. Try again shortly.")
+        _app_plex_pins[str(pin_id)] = (hashlib.sha256(secret.encode()).hexdigest(), now + 900)
+    return jsonify({"id": pin_id, "auth_url": auth_url, "poll_secret": secret})
+
+
+@api_v1.route("/auth/plex/poll", methods=["POST"])
+def v1_plex_poll():
+    data = request.get_json(silent=True) or {}
+    pin_id = str(data.get("id", "")).strip()
+    secret = str(data.get("poll_secret", ""))
+    with _app_plex_pins_lock:
+        entry = _app_plex_pins.get(pin_id)
+    if not entry or entry[1] < time.monotonic() or not _secrets.compare_digest(
+            entry[0], hashlib.sha256(secret.encode()).hexdigest()):
+        return _api_error(403, "Unknown or expired sign-in request")
+    new_token, error = _poll_plex_pin(pin_id)
+    if error:
+        return error
+    if not new_token:
+        return jsonify({"authenticated": False})
+    with _app_plex_pins_lock:
+        _app_plex_pins.pop(pin_id, None)        # single use
+    try:
+        if MyPlexAccount(token=new_token).uuid != MyPlexAccount(token=PLEX_TOKEN).uuid:
+            log.warning("[APP] Plex sign-in from a different account was rejected")
+            return _api_error(403, "This Plex account doesn't match the server owner")
+    except Exception as exc:
+        log.error("[APP] Failed to verify Plex account: %s", exc)
+        return _api_error(502, "Could not verify the Plex account")
+    return jsonify({"authenticated": True, **_issue_app_token(str(data.get("device_name", "")))})
+
+
+@api_v1.route("/auth/logout", methods=["POST"])
+@requires_token
+def v1_logout():
+    api_tokens.revoke(flask_g.app_device["id"])
+    log.info("[APP] Signed out: %s (device #%d)", flask_g.app_device["name"], flask_g.app_device["id"])
+    return jsonify({"status": "ok"})
+
+
+def _history_item_json(item: dict, retrying: set) -> dict:
+    display, ep_list, rich = _parse_episode_field(item.get("episode", ""))
+    if rich:
+        episodes = [{"file": e.get("f", ""), "quality": e.get("q", ""), "formats": e.get("cf") or []}
+                    for e in ep_list if isinstance(e, dict)]
+    elif ep_list:
+        episodes = [{"file": e, "quality": "", "formats": []} for e in ep_list if isinstance(e, str)]
+    elif display and not re.fullmatch(r"\d+ episodes?", display):
+        episodes = [{"file": display, "quality": "", "formats": []}]
+    else:
+        episodes = []
+    try:
+        formats = json.loads(item.get("custom_formats") or "[]")
+    except (json.JSONDecodeError, ValueError):
+        formats = []
+    root = item.get("retry_of") or item.get("id")
+    return {
+        "id": item["id"], "ts": item["ts"], "label": item["label"], "path": item["path"],
+        "status": item["status"], "error": item.get("error") or "",
+        "duration_s": item.get("duration_s") or 0,
+        "episode_display": display, "episodes": episodes,
+        "quality": item.get("quality") or "", "quality_profile": item.get("quality_profile") or "",
+        "custom_formats": formats if isinstance(formats, list) else [],
+        "retry_of": item.get("retry_of") or 0,
+        "retry_status": item.get("retry_status"),
+        "retrying": root in retrying,
+    }
+
+
+@api_v1.route("/history", methods=["GET"])
+@requires_token
+def v1_history():
+    status = request.args.get("status", "").strip()
+    if status not in ("ok", "error", ""):
+        status = ""
+    filters = dict(search=request.args.get("q", "").strip(), status_filter=status,
+                   quality_filter=request.args.get("quality", "").strip(),
+                   profile_filter=request.args.get("profile", "").strip(),
+                   after_id=safe_int(request.args.get("after_id", 0), 0, minimum=0))
+    per_page = safe_int(request.args.get("per_page", 25), 25, minimum=1, maximum=100)
+    page = safe_int(request.args.get("page", 1), 1, minimum=1)
+    rows = history.get_recent(limit=per_page, offset=(page - 1) * per_page, **filters)
+    total = history.count(**filters)
+    with _in_flight_lock:
+        retrying = {t.retry_of for t in _in_flight.values() if t.retry_of}
+    return jsonify({"items": [_history_item_json(r, retrying) for r in rows],
+                    "page": page, "per_page": per_page, "total": total,
+                    "total_pages": (total + per_page - 1) // per_page,
+                    "retention_days": HISTORY_DAYS})
+
+
+@api_v1.route("/history/<int:entry_id>/retry", methods=["POST"])
+@requires_token
+def v1_retry(entry_id):
+    return api_retry_sync.__wrapped__(entry_id)
+
+
+@api_v1.route("/scan", methods=["POST"])
+@requires_token
+def v1_scan():
+    """Queue a scan of one folder, like the Sync tab's Trigger path scan."""
+    raw_path = str((request.get_json(silent=True) or {}).get("path", "")).strip()
+    if not raw_path:
+        return _api_error(400, "No path provided")
+    result, _ = enqueue_sync(raw_path, "MANUAL")
+    status = result.get("status")
+    messages = {"queued": "Scan queued",
+                "deduplicated": "Already in the queue",
+                "deferred": "Recently synced; the scan will run when the cooldown ends"}
+    if status in messages:
+        return jsonify({"status": status, "message": messages[status]})
+    return _api_error(422, f"Can't scan: {result.get('reason', 'unknown error')}", status=status)
+
+
+@api_v1.route("/libraries", methods=["GET"])
+@requires_token
+def v1_libraries():
+    return api_libraries.__wrapped__()
+
+
+@api_v1.route("/libraries/<section_id>/scan", methods=["POST"])
+@requires_token
+def v1_scan_library(section_id):
+    if not re.fullmatch(r"\d+", section_id):
+        return _api_error(404, "Unknown library")
+    plex_instance = get_plex()
+    if not plex_instance:
+        return _api_error(503, "Plex not connected")
+    try:
+        library = plex_instance.library.sectionByID(int(section_id))
+        library.update()
+        log.info("[APP] Full scan triggered for library '%s' (section %s)", library.title, section_id)
+        return jsonify({"status": "ok", "library": library.title})
+    except Exception as exc:
+        log.error("[APP] Full scan error for section %s: %s", section_id, exc)
+        return _api_error(500, "Failed to trigger the scan")
+
+
+@api_v1.route("/sessions", methods=["GET"])
+@requires_token
+def v1_sessions():
+    return api_sessions.__wrapped__()
+
+
+@api_v1.route("/server-stats", methods=["GET"])
+@requires_token
+def v1_server_stats():
+    return api_server_stats.__wrapped__()
+
+
+@api_v1.route("/stats", methods=["GET"])
+@requires_token
+def v1_stats():
+    return api_stats()
+
+
+@api_v1.route("/thumb", methods=["GET"])
+@requires_token
+def v1_thumb():
+    resp = make_response(api_thumb.__wrapped__())
+    if resp.status_code == 200:
+        # The web copy says `public`, which would let a shared cache store an
+        # Authorization-bearing response and serve it to anyone.
+        resp.headers["Cache-Control"] = "private, max-age=3600"
+    return resp
+
+
+csrf.exempt(api_v1)
+app.register_blueprint(api_v1)
 
 
 if __name__ == '__main__':

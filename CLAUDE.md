@@ -60,6 +60,14 @@ templates/
                         Server Stats, and the full-library-scan picker
   invites.html          Invite management page (create / revoke invite links and grants)
   invite_onboard.html   Public invite acceptance flow (/invite/<token> and /invite/<token>/accept) — unrelated to onboarding.html, which is the admin first-run setup
+android/                Companion Android app (Kotlin + Jetpack Compose), its own Gradle build
+  gradle/libs.versions.toml               Dependency versions (Renovate updates them)
+  app/src/main/java/io/github/johnfawkes/mediaservarrsync/
+    data/               Retrofit API (ServarrApi), models, Repository, SessionStore (DataStore; token encrypted by TokenCipher)
+    work/               Failure alerts: FailureCheckWorker (WorkManager), notifications, RetryReceiver
+    ui/                 Compose screens: login, history, nowplaying, server, scan, settings
+  app/src/test/         JVM tests (Robolectric, MockWebServer, Roborazzi screenshots); resources/fixtures/ is real /api/v1 output
+.github/workflows/android.yml   Lint, test and build on android/ changes; builds, signs and attaches the release APK
 ```
 
 ## Key Internals
@@ -75,6 +83,8 @@ templates/
 - **Mentions** — `NOTIFY_MENTION` holds a portable shorthand (`@everyone`, `@here`, `user:<id>`, `role:<id>`, or already-formatted markup). `parse_notify_mentions()` turns it into (kind, value) pairs; `render_notify_mentions()` renders them in one provider's syntax; `notify_target_provider()` identifies the provider from a URL scheme or host (`notifiarr://` is its own provider but renders in Discord syntax: Apprise's Notifiarr plugin only fills Notifiarr's `pingUser`/`pingRole` from `<@id>` / `<@&id>` found in the body, so anything else notifies nobody); `notify_mention_for()` applies the `NOTIFY_MENTION_ON` gate (test notifications always carry the tag so it can be verified). `send_notification()` renders per target and prepends it to that target's body. Two things to preserve: ids and angle-bracket markup are dropped for providers with no mention syntax, and a Discord mention that appears *only* in an embed renders but notifies nobody — the native Discord payload therefore repeats it in top-level `content`, and Apprise does the same itself
 - **Settings validation** — `_validate_setting()` checks every submitted field (`json`, `int`, `duration`, `choice`, `admin_password`) *before* anything is written, so a save is all-or-nothing. `SETTINGS_CHOICES` supplies the options for `choice` fields
 - **Admin password** — always go through `check_admin_password()` and `hash_admin_password()`; never compare or store `MANUAL_PASS` directly. Values saved to `settings.db` are werkzeug scrypt hashes, and `load_config()` converts a plaintext one left by an older version on first sight. `MANUAL_PASS` from the environment is the operator's file and is never rewritten, so it may be plaintext or a hash (`is_password_hash()` tells them apart) — and it's the documented way back in after a downgrade, so keep plaintext env values working. The Settings field (`kind` `admin_password`) is never pre-filled, and `_validate_setting()` returns `None` for an empty submission, meaning "keep" — without that, every Settings save would blank the password. Use `text_equal()` rather than `secrets.compare_digest` on `str`: the latter raises `TypeError` on non-ASCII, which made a non-ASCII username or password an HTTP 500
+- **Companion app API (`/api/v1`)** — the `api_v1` Blueprint is CSRF-exempt because `requires_token` authenticates *only* by `Authorization: Bearer` and never falls back to the session cookie; adding a cookie fallback would make every route CSRF-able. Tokens are per device, issued by `ApiTokenStore` (`api_tokens` table in `settings.db`), stored as SHA-256 only, and never expire: a device is signed out by the app's sign-out (`/api/v1/auth/logout`) or Settings → Connected apps (`POST /settings/apps/<id>/revoke`), and changing the admin password doesn't revoke them. Where the web UI already has a JSON endpoint, the v1 route calls `view.__wrapped__` (skipping `requires_auth`) so the two can't drift, so those handlers must not read the session for anything but demo mode. `/api/v1/auth/login` is throttled per remote address by `_LoginThrottle` (10 failures in 10 min). App Plex sign-in shares `_create_plex_pin()` / `_poll_plex_pin()` with the web flow, but binds the PIN to a `poll_secret` only the app holds (`_app_plex_pins`, 15 min, single use) instead of the browser session, works only once `PLEX_TOKEN` is set (it never bootstraps it), and rejects any Plex account whose uuid isn't the server owner's. `/api/v1/thumb` replaces the web route's `public` `Cache-Control` with `private`, since the request carries a token. `SyncHistory.get_recent()` / `count()` take `after_id`, which the app's failure alerts use to fetch only newer failures. The app ignores unknown JSON keys, so adding response fields is safe; renaming or removing one breaks installed apps
+- **Android app** — `android/` is its own Gradle project: AGP 9 with built-in Kotlin, compileSdk 37.2, minSdk 26, and targetSdk deliberately held at 36 (lint's `OldTargetApi` is disabled for that). The device token is encrypted with an Android Keystore AES-GCM key before it reaches DataStore, and backups are off. `network_security_config.xml` allows cleartext and user-installed CAs on purpose, since servers are self-hosted on the LAN or behind the user's own CA. Robolectric tests run with `@Config(application = TestApplication::class)` because the real `ServarrApp` schedules WorkManager. `LiveServerTest` drives the Repository against a running server and is skipped unless `SERVARR_LIVE_URL`, `SERVARR_LIVE_USER`, `SERVARR_LIVE_PASS` and `SERVARR_LIVE_SCAN_PATH` are set; it expects Plex to be unreachable, so the scan fails and can be retried. When an `/api/v1` response changes, refresh `app/src/test/resources/fixtures/` from real server output. Releases: once `docker-publish.yml` cuts a release, its `android-apk` job calls `android.yml` with the tag, which builds from the tag with versionCode `major*1000000 + minor*1000 + patch` and signs with the `ANDROID_KEYSTORE_*` / `ANDROID_KEY_*` secrets. Never change the signing key: Android refuses an update signed with a different one. The `dev` build type (`initWith(release)`, package suffix `.dev`, label *Servarr Sync Dev* from `src/dev/res`) is what the `dev-build` job publishes on each push to `dev` that touches `android/`: it deletes and recreates the `android-dev` pre-release (the releases API creates the tag server-side) so one download URL always serves the newest build, with versionCode = the workflow's run number. It's signed with the release key when the secrets exist and with the runner's debug key otherwise. Debug builds are signed with a fresh key on every runner, so they can't update each other; that's why the published test build isn't a debug build
 - **Path prefix matching** — `path_has_prefix()` is the only correct way to test a path against a `SECTION_MAPPING` / `PATH_REPLACEMENTS` key; a bare `str.startswith` matches mid-segment (`/mnt/media/tv` vs `/mnt/media/tv4k`). Use `safe_int()` for anything user-supplied that must be an integer — `load_config()` runs at import, so a raising conversion there prevents startup entirely
 - **Deduplication** — duplicate webhooks for the same folder are merged while a task is in-flight
 - **Quality/custom format caching** — fetched from Sonarr/Radarr API, refreshed every 6 hours
@@ -113,6 +123,18 @@ templates/
 | `/api/plex-update` | GET | session | Whether a Plex Media Server update is available (cached 1 h) |
 | `/api/thumb` | GET | session | Proxy Plex artwork thumbnails |
 | `/api/history/<id>/retry` | POST | session + CSRF | Re-queue a failed sync (Sync tab ↻ Retry) |
+| `/settings/apps/<id>/revoke` | POST | session + CSRF | Sign an Android app device out (Settings → Connected apps) |
+| `/api/v1/info` | GET | none | App name and `api_version`, so the app can confirm the address |
+| `/api/v1/auth/login` | POST | none (throttled) | Username + password → device token |
+| `/api/v1/auth/plex/start` | POST | none | Start app Plex sign-in; returns PIN id, auth URL and `poll_secret` |
+| `/api/v1/auth/plex/poll` | POST | `poll_secret` | Poll that PIN; issues a device token for the owner's account |
+| `/api/v1/auth/logout` | POST | token | Revoke this device's token |
+| `/api/v1/history` | GET | token | History JSON (`page`, `per_page`, `q`, `status`, `quality`, `profile`, `after_id`) |
+| `/api/v1/history/<id>/retry` | POST | token | Retry a failed sync |
+| `/api/v1/scan` | POST | token | Queue a path scan (`{"path": ...}`) |
+| `/api/v1/libraries` | GET | token | List Plex library sections |
+| `/api/v1/libraries/<id>/scan` | POST | token | Full scan of one section |
+| `/api/v1/sessions`, `/server-stats`, `/stats`, `/thumb` | GET | token | Same data as the web endpoints of the same name |
 
 ## Skipped Webhook Events
 
@@ -199,9 +221,11 @@ chore: release v0.24.0
 - Target branch: always `dev`
 - Body: bullet summary of what changed + manual test checklist
 
-## No Tests
+## Tests
 
-There is no automated test suite. Validate changes manually via the `/health` endpoint and the web UI, or by firing test webhooks from Sonarr/Radarr.
+The server has no automated test suite. Validate changes manually via the `/health` endpoint and the web UI, or by firing test webhooks from Sonarr/Radarr.
+
+The Android app has JVM tests: `cd android && ./gradlew testDebugUnitTest lintDebug`. CI runs them, plus the debug and release builds, on every change under `android/`.
 
 ## Docker
 

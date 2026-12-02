@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Servarr Sync</string>
+    <string name="channel_failures">Failed syncs</string>
+    <string name="channel_failures_desc">A Plex scan for something Sonarr or Radarr imported failed</string>
+</resources>
