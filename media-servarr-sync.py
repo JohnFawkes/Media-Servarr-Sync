@@ -3872,7 +3872,8 @@ def _invites_with_grants(libraries: list) -> list:
 
 def _revoke_grant(grant_id: int):
     """Remove the Plex user behind a grant and mark it revoked. Returns None
-    if there's no such grant, else the Plex error ('' when Plex took it)."""
+    if there's no such grant, '' when Plex removed them, else a short reason.
+    The reason is a fixed phrase: the exception itself goes to the log only."""
     matched = invite_db.get_grant(grant_id)
     if not matched:
         return None
@@ -3886,7 +3887,7 @@ def _revoke_grant(grant_id: int):
         else:
             plex_error = "Plex isn't connected"
     except Exception as exc:
-        plex_error = str(exc)
+        plex_error = "Plex refused the removal"
         log.warning("[INVITE] Error revoking Plex friend '%s': %s", matched.get('plex_username'), exc)
     invite_db.revoke_grant(grant_id)
     return plex_error
@@ -4527,8 +4528,12 @@ def _invite_body_int(data: dict, key: str, default: int, maximum: int) -> int:
 @requires_token
 def v1_invites():
     libraries, plex_error = _plex_libraries()
+    if plex_error:
+        log.warning("[APP] Couldn't list Plex libraries for invites: %s", plex_error)
     return jsonify({"invites": [_invite_json(i) for i in _invites_with_grants(libraries)],
-                    "public_url": PUBLIC_URL or None, "plex_error": plex_error})
+                    "public_url": PUBLIC_URL or None,
+                    # The exception text stays in the log.
+                    "plex_error": "Couldn't read the Plex library list" if plex_error else None})
 
 
 @api_v1.route("/invites", methods=["POST"])
@@ -4581,7 +4586,8 @@ def v1_revoke_grant(grant_id):
         return _api_error(404, "No such user")
     if plex_error:
         return jsonify({"status": "ok",
-                        "warning": f"Marked as revoked, but removing them from Plex failed: {plex_error}"})
+                        "warning": f"Marked as revoked, but removing them from Plex failed: {plex_error}. "
+                                   "See the server log."})
     return jsonify({"status": "ok"})
 
 
