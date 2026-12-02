@@ -15,6 +15,7 @@ import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PlayCircle
+import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -27,6 +28,7 @@ import io.github.johnfawkes.mediaservarrsync.TestApplication
 import io.github.johnfawkes.mediaservarrsync.data.ApiJson
 import io.github.johnfawkes.mediaservarrsync.data.Bandwidth
 import io.github.johnfawkes.mediaservarrsync.data.HistoryPage
+import io.github.johnfawkes.mediaservarrsync.data.InvitesResponse
 import io.github.johnfawkes.mediaservarrsync.data.Library
 import io.github.johnfawkes.mediaservarrsync.data.PlaySession
 import io.github.johnfawkes.mediaservarrsync.data.Resources
@@ -36,6 +38,10 @@ import io.github.johnfawkes.mediaservarrsync.data.SyncStats
 import io.github.johnfawkes.mediaservarrsync.ui.history.HistoryContent
 import io.github.johnfawkes.mediaservarrsync.ui.history.HistoryState
 import io.github.johnfawkes.mediaservarrsync.ui.history.StatusFilter
+import io.github.johnfawkes.mediaservarrsync.ui.invites.InviteDraft
+import io.github.johnfawkes.mediaservarrsync.ui.invites.InvitesContent
+import io.github.johnfawkes.mediaservarrsync.ui.invites.InvitesState
+import io.github.johnfawkes.mediaservarrsync.ui.invites.NewInviteForm
 import io.github.johnfawkes.mediaservarrsync.ui.login.LoginContent
 import io.github.johnfawkes.mediaservarrsync.ui.login.LoginState
 import io.github.johnfawkes.mediaservarrsync.ui.nowplaying.NowPlayingContent
@@ -76,9 +82,10 @@ class ScreenshotTest {
             topBar = { TopAppBar(title = { Text(title) }) },
             bottomBar = {
                 NavigationBar {
-                    listOf("History" to Icons.Outlined.History, "Now Playing" to Icons.Outlined.PlayCircle,
-                        "Server" to Icons.Outlined.Dns, "Scan" to Icons.Outlined.FolderOpen).forEachIndexed { i, (l, ic) ->
-                        NavigationBarItem(selected = i == selected, onClick = {}, icon = { Icon(ic, null) }, label = { Text(l) })
+                    listOf("History" to Icons.Outlined.History, "Playing" to Icons.Outlined.PlayCircle,
+                        "Server" to Icons.Outlined.Dns, "Scan" to Icons.Outlined.FolderOpen,
+                        "Invites" to Icons.Outlined.PersonAdd).forEachIndexed { i, (l, ic) ->
+                        NavigationBarItem(selected = i == selected, onClick = {}, icon = { Icon(ic, null) }, label = { Text(l, maxLines = 1) })
                     }
                 }
             },
@@ -142,5 +149,31 @@ class ScreenshotTest {
 
     @Test fun settings() = shot("8_settings") {
         SettingsContent(SettingsState(serverUrl = "https://sync.example.com/", alertsEnabled = true, appVersion = "0.30.0"))
+    }
+
+    // Real invites from the server, with dates moved relative to now so they read naturally.
+    private val invites = ApiJson.decodeFromString<InvitesResponse>(Fixtures.read("invites")).let { r ->
+        val now = OffsetDateTime.now()
+        r.copy(invites = r.invites.mapIndexed { i, inv ->
+            inv.copy(
+                linkExpiresAt = inv.linkExpiresAt?.let { (if (inv.state == "expired") now.minusDays(6) else now.plusDays(6L - i)).toString() },
+                grants = inv.grants.mapIndexed { j, g ->
+                    g.copy(acceptedAt = now.minusHours((i * 20 + j * 7 + 2).toLong()).toString(),
+                        accessExpiresAt = g.accessExpiresAt?.let { now.plusDays(29).toString() })
+                },
+            )
+        })
+    }
+
+    @Test fun invites() = shot("9_invites") {
+        Chrome("Invites", 4) { InvitesContent(InvitesState(loading = false, invites = invites.invites, publicUrl = invites.publicUrl)) }
+    }
+
+    @Test fun new_invite() = shot("10_new_invite") {
+        NewInviteForm(
+            draft = InviteDraft(label = "Alex", sectionIds = setOf("1", "2"), durationDays = 90, linkExpiresDays = 14),
+            libraries = listOf(Library("1", "TV Shows", "show"), Library("2", "Movies", "movie"), Library("3", "Music", "artist")),
+            librariesError = null, creating = false, onChange = {}, onCreate = {}, onCancel = {},
+        )
     }
 }

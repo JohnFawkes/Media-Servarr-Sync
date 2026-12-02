@@ -88,4 +88,30 @@ class RepositoryTest {
         assertEquals("/api/v1/auth/logout", server.takeRequest().target)
         assertNull(store.session.first())
     }
+
+    @Test fun inviteCallsUseTheirRoutes() = runBlocking {
+        val base = server.url("/servarr/")
+        server.enqueue(json("login_ok"))
+        assertEquals(ApiResult.Ok(Unit), repo.signIn(base, "admin", "s3cret", "Pixel"))
+        server.enqueue(json("invites"))
+        server.enqueue(MockResponse(code = 201, body = Fixtures.read("invite_created")))
+        server.enqueue(json("grant_revoked_warning")); server.enqueue(json("grant_revoked_warning"))
+
+        assertEquals(5, (repo.invites() as ApiResult.Ok).value.invites.size)
+        val made = repo.createInvite(CreateInviteRequest("Alex", listOf("1"), false, true, false, 0, 1, 7))
+        assertEquals("Alex", (made as ApiResult.Ok).value.invite.label)
+        assertTrue(repo.revokeInvite("invite-token-sam") is ApiResult.Ok)
+        val g = repo.revokeGrant(4) as ApiResult.Ok
+        assertTrue(g.value.warning!!.isNotBlank())
+
+        server.takeRequest()
+        val list = server.takeRequest()
+        assertEquals("GET /servarr/api/v1/invites", "${list.method} ${list.target}")
+        assertEquals("Bearer test-token-not-real", list.headers["Authorization"])
+        val create = server.takeRequest()
+        assertEquals("POST /servarr/api/v1/invites", "${create.method} ${create.target}")
+        assertTrue(create.body!!.utf8().contains("\"section_ids\":[\"1\"]"))
+        assertEquals("/servarr/api/v1/invites/invite-token-sam/revoke", server.takeRequest().target)
+        assertEquals("/servarr/api/v1/invites/grants/4/revoke", server.takeRequest().target)
+    }
 }
