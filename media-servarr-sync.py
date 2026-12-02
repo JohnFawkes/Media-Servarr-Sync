@@ -4229,7 +4229,7 @@ def requires_token(f):
         row = api_tokens.verify(token.strip(), request.remote_addr or "")
         if not row:
             return _api_error(401, "This device has been signed out. Sign in again.")
-        flask_g.api_token = row
+        flask_g.app_device = row
         return f(*args, **kwargs)
     return decorated
 
@@ -4320,8 +4320,8 @@ def v1_plex_poll():
 @api_v1.route("/auth/logout", methods=["POST"])
 @requires_token
 def v1_logout():
-    api_tokens.revoke(flask_g.api_token["id"])
-    log.info("[APP] Signed out: %s (device #%d)", flask_g.api_token["name"], flask_g.api_token["id"])
+    api_tokens.revoke(flask_g.app_device["id"])
+    log.info("[APP] Signed out: %s (device #%d)", flask_g.app_device["name"], flask_g.app_device["id"])
     return jsonify({"status": "ok"})
 
 
