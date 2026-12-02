@@ -1,0 +1,26 @@
+{
+  "last_sync": {
+    "at": "2026-12-02T10:18:42.163368+00:00",
+    "label": "RADARR",
+    "path": "/data/media/movies/Dune (2021)/",
+    "status": "error"
+  },
+  "queue": {
+    "deferred": 0,
+    "depth": 0,
+    "in_flight": 0
+  },
+  "retention_days": 7,
+  "syncs": {
+    "avg_duration_s": 0.0,
+    "failed": 3,
+    "manual": 0,
+    "ok": 2,
+    "radarr": 2,
+    "sonarr": 3,
+    "total": 5
+  },
+  "worker": {
+    "alive": true
+  }
+}
