@@ -4517,11 +4517,31 @@ def _invite_json(inv: dict) -> dict:
     }
 
 
-def _invite_body_int(data: dict, key: str, default: int, maximum: int) -> int:
-    v = data.get(key, default)
-    if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= maximum:
-        raise ValueError(f"{key} must be a whole number from 0 to {maximum}")
-    return v
+def _parse_invite_body(data: dict) -> tuple:
+    """Check a create-invite body. Returns (fields, "") or (None, reason).
+
+    The reason is a fixed phrase rather than an exception's text, so nothing
+    from a traceback can reach the response (CodeQL py/stack-trace-exposure).
+    """
+    label = data.get("label", "")
+    if not isinstance(label, str) or len(label.strip()) > 100:
+        return None, "label must be text of at most 100 characters"
+    sections = data.get("section_ids", [])
+    if not isinstance(sections, list) or not all(re.fullmatch(r"\d+", str(s)) for s in sections):
+        return None, "section_ids must be a list of library ids"
+    fields = {"label": label.strip(), "section_ids": [str(s) for s in sections]}
+    for key, default in (("allow_sync", False), ("allow_channels", True), ("home_user", False)):
+        v = data.get(key, default)
+        if not isinstance(v, bool):
+            return None, f"{key} must be true or false"
+        fields[key] = v
+    for key, default, maximum in (("duration_days", 0, 3650), ("max_uses", 1, 1000),
+                                  ("link_expires_days", 7, 3650)):
+        v = data.get(key, default)
+        if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= maximum:
+            return None, f"{key} must be a whole number from 0 to {maximum}"
+        fields[key] = v
+    return fields, ""
 
 
 @api_v1.route("/invites", methods=["GET"])
@@ -4543,27 +4563,13 @@ def v1_create_invite():
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return _api_error(400, "Send the invite as a JSON object")
-    try:
-        label = data.get("label", "")
-        if not isinstance(label, str) or len(label.strip()) > 100:
-            raise ValueError("label must be text of at most 100 characters")
-        sections = data.get("section_ids", [])
-        if not isinstance(sections, list) or not all(re.fullmatch(r"\d+", str(s)) for s in sections):
-            raise ValueError("section_ids must be a list of library ids")
-        flags = {}
-        for key, default in (("allow_sync", False), ("allow_channels", True), ("home_user", False)):
-            flags[key] = data.get(key, default)
-            if not isinstance(flags[key], bool):
-                raise ValueError(f"{key} must be true or false")
-        duration_days     = _invite_body_int(data, "duration_days", 0, 3650)
-        max_uses          = _invite_body_int(data, "max_uses", 1, 1000)
-        link_expires_days = _invite_body_int(data, "link_expires_days", 7, 3650)
-    except ValueError as exc:
-        return _api_error(400, str(exc))
-    token = invite_db.create(label.strip(), [str(s) for s in sections], flags["allow_sync"],
-                             flags["allow_channels"], flags["home_user"],
-                             duration_days, max_uses, link_expires_days)
-    log.info("[APP] Invite created by %s: %s", flask_g.app_device["name"], label.strip() or "(unlabeled)")
+    f, problem = _parse_invite_body(data)
+    if f is None:
+        return _api_error(400, problem)
+    token = invite_db.create(f["label"], f["section_ids"], f["allow_sync"],
+                             f["allow_channels"], f["home_user"],
+                             f["duration_days"], f["max_uses"], f["link_expires_days"])
+    log.info("[APP] Invite created by %s: %s", flask_g.app_device["name"], f["label"] or "(unlabeled)")
     libraries, _ = _plex_libraries()
     created = next(i for i in _invites_with_grants(libraries) if i["token"] == token)
     return jsonify({"invite": _invite_json(created)}), 201
