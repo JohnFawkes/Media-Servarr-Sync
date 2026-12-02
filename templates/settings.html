@@ -186,6 +186,15 @@
   }
 
   .save-bar { display: flex; justify-content: flex-end; gap: 10px; margin-top: 4px; flex-wrap: wrap; }
+  .app-devices { margin-top: 16px; }
+  .device-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 10px 0; border-bottom: 1px solid var(--border);
+    font-family: 'IBM Plex Mono', monospace; font-size: 13px;
+  }
+  .device-row:last-child { border-bottom: none; }
+  .device-name { color: var(--text); word-break: break-word; }
+  .device-meta { color: var(--muted); font-size: 11px; margin-top: 3px; }
 
   #back-to-top {
     position: fixed; bottom: 24px; right: 24px;
@@ -298,6 +307,26 @@
       <button type="submit">Save Settings</button>
     </div>
   </form>
+
+  <div class="card app-devices" id="app-devices">
+    <div class="card-label">Connected apps</div>
+    {% if app_devices %}
+      {% for d in app_devices %}
+      <div class="device-row">
+        <div>
+          <div class="device-name">{{ d.name }}</div>
+          <div class="device-meta">Signed in {{ d.created }} &nbsp;·&nbsp; last used {{ d.last_used }}{% if d.last_ip %} from {{ d.last_ip }}{% endif %}</div>
+        </div>
+        <form method="post" action="/settings/apps/{{ d.id }}/revoke" data-confirm="Sign out {{ d.name }}?" onsubmit="return confirm(this.dataset.confirm)"> {# nosemgrep: django-no-csrf-token #}
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit" class="btn-outline">Sign out</button>
+        </form>
+      </div>
+      {% endfor %}
+    {% else %}
+      <span class="hint-text">No devices yet. Sign in from the Media Servarr Sync Android app with this server's address and your admin username and password, or with Plex.</span>
+    {% endif %}
+  </div>
 
   </div>{# /page-content #}
 </div>
