@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- **Stats tab on the web dashboard** — the sync totals and queue from the app's Server tab: syncs in the history window (OK, failed, and how many came from Sonarr, Radarr or a manual scan), the average sync time, and what's queued, in flight or deferred. It updates every 5 seconds and warns when the sync worker has stopped. The tab bar now wraps onto a second line on narrow phones instead of pushing **Logout** off the screen.
+
+---
+
 ## [v0.30.0] - 2026-12-02
 
 ### Added
