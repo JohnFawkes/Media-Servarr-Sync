@@ -86,6 +86,10 @@ class Repository(
     suspend fun sessions() = authed { sessions() }
     suspend fun serverStats() = authed { serverStats() }
     suspend fun syncStats() = authed { stats() }
+    suspend fun invites() = authed { invites() }
+    suspend fun createInvite(request: CreateInviteRequest) = authed { createInvite(request) }
+    suspend fun revokeInvite(token: String) = authed { revokeInvite(token) }
+    suspend fun revokeGrant(id: Long) = authed { revokeGrant(id) }
 
     /** Artwork URL for Coil; the auth interceptor adds the token. */
     fun thumbUrl(key: String, width: Int, height: Int): String? {
