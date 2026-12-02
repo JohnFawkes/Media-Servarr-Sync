@@ -24,6 +24,13 @@ object Format {
         }
     }
 
+    /** "Dec 9", or "Dec 9, 2027" outside the current year. */
+    fun day(ts: String, now: OffsetDateTime = OffsetDateTime.now()): String {
+        val t = parse(ts)?.atZoneSameInstant(ZoneId.systemDefault()) ?: return ts
+        val pattern = if (t.year == now.year) "MMM d" else "MMM d, yyyy"
+        return t.format(DateTimeFormatter.ofPattern(pattern, Locale.getDefault()))
+    }
+
     fun clock(ts: String): String =
         parse(ts)?.atZoneSameInstant(ZoneId.systemDefault())?.format(time) ?: ""
 

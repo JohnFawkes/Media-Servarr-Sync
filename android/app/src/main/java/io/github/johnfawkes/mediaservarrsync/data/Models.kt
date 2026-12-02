@@ -181,3 +181,62 @@ data class SyncStats(
 
 @Serializable
 data class ErrorBody(val error: String? = null)
+
+// --- invites ---------------------------------------------------------------
+
+@Serializable
+data class InviteGrant(
+    val id: Long,
+    @SerialName("plex_username") val plexUsername: String,
+    @SerialName("accepted_at") val acceptedAt: String? = null,
+    @SerialName("access_expires_at") val accessExpiresAt: String? = null,
+    val revoked: Boolean = false,
+)
+
+@Serializable
+data class Invite(
+    val id: Long,
+    val token: String,
+    val url: String,
+    val label: String = "",
+    @SerialName("section_ids") val sectionIds: List<String> = emptyList(),
+    @SerialName("section_names") val sectionNames: List<String> = emptyList(),
+    @SerialName("allow_sync") val allowSync: Boolean = false,
+    @SerialName("allow_channels") val allowChannels: Boolean = false,
+    @SerialName("home_user") val homeUser: Boolean = false,
+    @SerialName("duration_days") val durationDays: Int = 0,
+    @SerialName("max_uses") val maxUses: Int = 0,
+    val uses: Int = 0,
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("link_expires_at") val linkExpiresAt: String? = null,
+    /** active, revoked, expired (the link) or full (no uses left). */
+    val state: String = "active",
+    val grants: List<InviteGrant> = emptyList(),
+) {
+    val isActive get() = state == "active"
+}
+
+@Serializable
+data class InvitesResponse(
+    val invites: List<Invite> = emptyList(),
+    @SerialName("public_url") val publicUrl: String? = null,
+    @SerialName("plex_error") val plexError: String? = null,
+)
+
+@Serializable
+data class CreateInviteRequest(
+    val label: String,
+    @SerialName("section_ids") val sectionIds: List<String>,
+    @SerialName("allow_sync") val allowSync: Boolean,
+    @SerialName("allow_channels") val allowChannels: Boolean,
+    @SerialName("home_user") val homeUser: Boolean,
+    @SerialName("duration_days") val durationDays: Int,
+    @SerialName("max_uses") val maxUses: Int,
+    @SerialName("link_expires_days") val linkExpiresDays: Int,
+)
+
+@Serializable
+data class CreateInviteResponse(val invite: Invite)
+
+@Serializable
+data class RevokeResponse(val status: String? = null, val warning: String? = null)
