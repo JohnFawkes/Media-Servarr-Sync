@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- **Pull to refresh on the app's Server tab** — pull down to update the Plex CPU, RAM and bandwidth figures, sync totals and queue straight away instead of waiting for the next automatic update, which comes every 5 seconds.
+
+---
+
 ## [v0.30.0] - 2026-12-02
 
 ### Added
