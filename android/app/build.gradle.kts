@@ -51,6 +51,16 @@ android {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
         }
+        // Rolling test build from dev, published by android.yml as the
+        // android-dev pre-release. Shrunk like a release and installed beside
+        // it as its own app. Signed with the release key when CI has it, so
+        // each dev build installs over the last; otherwise with the debug key.
+        create("dev") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".dev"
+            matchingFallbacks += listOf("release")
+            signingConfig = signingConfigs.getByName(if (keystoreFile != null) "release" else "debug")
+        }
     }
 
     compileOptions {
