@@ -389,7 +389,7 @@ def load_config():
         RCLONE_RC_USER, RCLONE_RC_PASS, RCLONE_MOUNT_ROOT, PLEX_IDENTIFIER, \
         PATH_REPLACEMENTS, RCLONE_PATH_REPLACEMENTS, SECTION_MAPPING, \
         NOTIFY_URLS, NOTIFY_ON, NOTIFY_MENTION, NOTIFY_MENTION_ON, SESSION_COOKIE_SECURE, \
-        NOTIFIARR_DELIVERY, NOTIFIARR_MENTION_EMOJI
+        NOTIFIARR_DELIVERY, NOTIFIARR_MENTION_EMOJI, PUBLIC_URL
 
     PLEX_URL        = _cfg_raw("PLEX_URL", "http://127.0.0.1:32400").rstrip('/')
     PLEX_TOKEN      = _cfg_raw("PLEX_TOKEN", "")
@@ -423,6 +423,9 @@ def load_config():
     # Onboarding / offboarding links shown on the invite page
     ONBOARD_WIKI_URL    = _cfg_raw("ONBOARD_WIKI_URL", "").rstrip('/')
     ONBOARD_REQUEST_URL = _cfg_raw("ONBOARD_REQUEST_URL", "").rstrip('/')
+    # Where people outside the network reach this server. Invite links use it
+    # when set, so a link copied from the app or a LAN address still works.
+    PUBLIC_URL          = _cfg_raw("PUBLIC_URL", "").rstrip('/')
 
     # Notifications — one or more targets notified when a sync finishes.
     # Anything Apprise understands (discord://, tgram://, mailto://, …) plus
@@ -944,7 +947,7 @@ class InviteDB:
             with sqlite3.connect(self._db_path) as conn:
                 conn.row_factory = sqlite3.Row
                 rows = conn.execute(
-                    "SELECT * FROM invites ORDER BY created_at DESC"
+                    "SELECT * FROM invites ORDER BY created_at DESC, id DESC"
                 ).fetchall()
                 return [dict(r) for r in rows]
 
@@ -3433,6 +3436,8 @@ SETTINGS_SPEC = [
 
     ("ONBOARD_WIKI_URL", "ONBOARD_WIKI_URL", "Wiki / Setup Guide URL", "url", "Onboarding Links", ""),
     ("ONBOARD_REQUEST_URL", "ONBOARD_REQUEST_URL", "Content Request URL", "url", "Onboarding Links", ""),
+    ("PUBLIC_URL", "PUBLIC_URL", "Public URL (for invite links)", "base_url", "Onboarding Links",
+     "https://sync.example.com"),
 
     ("NOTIFY_URLS", "NOTIFY_URLS", "Notification URLs", "urls", "Notifications",
      "discord://webhook_id/webhook_token\nntfy://ntfy.sh/my-topic\nhttps://my-host/hook"),
@@ -3526,6 +3531,12 @@ def _validate_setting(env_name: str, kind: str, label: str, raw: str) -> tuple:
         if dangling:
             return "", f"{label}: {', '.join(dangling)} needs an id after the colon"
         return raw, None
+
+    if kind == "base_url" and raw:
+        u = urllib.parse.urlparse(raw)
+        if u.scheme not in ("http", "https") or not u.netloc or u.query or u.fragment or u.params:
+            return "", f"{label} must be a web address like https://sync.example.com"
+        return raw.rstrip("/"), None
 
     if kind == "int" and raw:
         try:
@@ -3811,31 +3822,34 @@ def _plex_section_names(plex_instance, section_ids: list) -> list[str]:
         return []
 
 
-@app.route('/invites', methods=['GET'])
-@requires_auth
-def invites_page():
-    if session.get('demo'):
-        return render_template('invites.html', invites=_DEMO_INVITES,
-                               libraries=[{"id": "1", "title": "TV Shows", "type": "show"},
-                                          {"id": "2", "title": "Movies", "type": "movie"}],
-                               plex_error=None, demo=True)
+def invite_url(token: str) -> str:
+    """The link to send someone for an invite. PUBLIC_URL when set; otherwise
+    the address this request came in on, which only works for people who can
+    reach that address too."""
+    base = PUBLIC_URL or (request.host_url.rstrip('/') if has_request_context() else "")
+    return f"{base}/invite/{token}"
 
+
+app.jinja_env.globals["invite_url"] = invite_url
+
+
+def _plex_libraries() -> tuple:
+    """([{'id', 'title', 'type'}], error) for the invite pages."""
     plex_instance = get_plex()
-    libraries  = []
-    plex_error = None
-    if plex_instance:
-        try:
-            libraries = [
-                {'id': str(s.key), 'title': s.title, 'type': s.type}
-                for s in plex_instance.library.sections()
-            ]
-        except Exception as exc:
-            plex_error = str(exc)
+    if not plex_instance:
+        return [], None
+    try:
+        return [{'id': str(s.key), 'title': s.title, 'type': s.type}
+                for s in plex_instance.library.sections()], None
+    except Exception as exc:
+        return [], str(exc)
 
+
+def _invites_with_grants(libraries: list) -> list:
+    """Every invite, newest first, with its grants, library names and state."""
     invites    = invite_db.list_all()
-    all_grants = invite_db.get_grants()
     grants_by_invite: dict = {}
-    for g in all_grants:
+    for g in invite_db.get_grants():
         grants_by_invite.setdefault(g['invite_id'], []).append(g)
 
     now = int(time.time())
@@ -3851,8 +3865,44 @@ def invites_page():
         inv['link_expired']  = bool(le and now > le)
         inv['max_reached']   = inv.get('max_uses', 0) > 0 and inv.get('uses', 0) >= inv.get('max_uses', 0)
         inv['is_active']     = inv.get('status') == 'active' and not inv['link_expired'] and not inv['max_reached']
+        inv['state'] = ('active' if inv['is_active'] else 'revoked' if inv.get('status') == 'revoked'
+                        else 'expired' if inv['link_expired'] else 'full')
+    return invites
 
-    return render_template('invites.html', invites=invites, libraries=libraries,
+
+def _revoke_grant(grant_id: int):
+    """Remove the Plex user behind a grant and mark it revoked. Returns None
+    if there's no such grant, else the Plex error ('' when Plex took it)."""
+    matched = invite_db.get_grant(grant_id)
+    if not matched:
+        return None
+    plex_error = ""
+    try:
+        plex_instance = get_plex()
+        if plex_instance:
+            account = plex_instance.myPlexAccount()
+            account.removeFriend(matched['plex_username'])
+            log.info("[INVITE] Manually revoked Plex access for '%s'", matched['plex_username'])
+        else:
+            plex_error = "Plex isn't connected"
+    except Exception as exc:
+        plex_error = str(exc)
+        log.warning("[INVITE] Error revoking Plex friend '%s': %s", matched.get('plex_username'), exc)
+    invite_db.revoke_grant(grant_id)
+    return plex_error
+
+
+@app.route('/invites', methods=['GET'])
+@requires_auth
+def invites_page():
+    if session.get('demo'):
+        return render_template('invites.html', invites=_DEMO_INVITES,
+                               libraries=[{"id": "1", "title": "TV Shows", "type": "show"},
+                                          {"id": "2", "title": "Movies", "type": "movie"}],
+                               plex_error=None, demo=True)
+
+    libraries, plex_error = _plex_libraries()
+    return render_template('invites.html', invites=_invites_with_grants(libraries), libraries=libraries,
                            plex_error=plex_error, demo=session.get('demo', False))
 
 
@@ -3882,17 +3932,7 @@ def revoke_invite(token):
 @app.route('/invites/revoke_grant/<int:grant_id>', methods=['POST'])
 @requires_auth
 def revoke_grant(grant_id):
-    matched = invite_db.get_grant(grant_id)
-    if matched:
-        try:
-            plex_instance = get_plex()
-            if plex_instance:
-                account = plex_instance.myPlexAccount()
-                account.removeFriend(matched['plex_username'])
-                log.info("[INVITE] Manually revoked Plex access for '%s'", matched['plex_username'])
-        except Exception as exc:
-            log.warning("[INVITE] Error revoking Plex friend '%s': %s", matched.get('plex_username'), exc)
-        invite_db.revoke_grant(grant_id)
+    _revoke_grant(grant_id)
     return redirect(url_for('invites_page'))
 
 
@@ -4450,6 +4490,99 @@ def v1_thumb():
         # Authorization-bearing response and serve it to anyone.
         resp.headers["Cache-Control"] = "private, max-age=3600"
     return resp
+
+
+def _iso(ts):
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="seconds") if ts else None
+
+
+def _invite_json(inv: dict) -> dict:
+    return {
+        "id": inv["id"], "token": inv["token"], "url": invite_url(inv["token"]),
+        "label": inv.get("label") or "",
+        "section_ids": [str(s) for s in inv.get("section_ids", [])],
+        "section_names": inv.get("section_names", []),
+        "allow_sync": bool(inv.get("allow_sync")), "allow_channels": bool(inv.get("allow_channels")),
+        "home_user": bool(inv.get("home_user")),
+        "duration_days": inv.get("duration_days") or 0,
+        "max_uses": inv.get("max_uses") or 0, "uses": inv.get("uses") or 0,
+        "created_at": _iso(inv.get("created_at")), "link_expires_at": _iso(inv.get("link_expires_at")),
+        "state": inv["state"],
+        "grants": [{
+            "id": g["id"], "plex_username": g["plex_username"],
+            "accepted_at": _iso(g["accepted_at"]), "access_expires_at": _iso(g.get("access_expires_at")),
+            "revoked": bool(g.get("revoked")),
+        } for g in inv.get("grants", [])],
+    }
+
+
+def _invite_body_int(data: dict, key: str, default: int, maximum: int) -> int:
+    v = data.get(key, default)
+    if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= maximum:
+        raise ValueError(f"{key} must be a whole number from 0 to {maximum}")
+    return v
+
+
+@api_v1.route("/invites", methods=["GET"])
+@requires_token
+def v1_invites():
+    libraries, plex_error = _plex_libraries()
+    return jsonify({"invites": [_invite_json(i) for i in _invites_with_grants(libraries)],
+                    "public_url": PUBLIC_URL or None, "plex_error": plex_error})
+
+
+@api_v1.route("/invites", methods=["POST"])
+@requires_token
+def v1_create_invite():
+    """The web form's fields as JSON, with the same defaults."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return _api_error(400, "Send the invite as a JSON object")
+    try:
+        label = data.get("label", "")
+        if not isinstance(label, str) or len(label.strip()) > 100:
+            raise ValueError("label must be text of at most 100 characters")
+        sections = data.get("section_ids", [])
+        if not isinstance(sections, list) or not all(re.fullmatch(r"\d+", str(s)) for s in sections):
+            raise ValueError("section_ids must be a list of library ids")
+        flags = {}
+        for key, default in (("allow_sync", False), ("allow_channels", True), ("home_user", False)):
+            flags[key] = data.get(key, default)
+            if not isinstance(flags[key], bool):
+                raise ValueError(f"{key} must be true or false")
+        duration_days     = _invite_body_int(data, "duration_days", 0, 3650)
+        max_uses          = _invite_body_int(data, "max_uses", 1, 1000)
+        link_expires_days = _invite_body_int(data, "link_expires_days", 7, 3650)
+    except ValueError as exc:
+        return _api_error(400, str(exc))
+    token = invite_db.create(label.strip(), [str(s) for s in sections], flags["allow_sync"],
+                             flags["allow_channels"], flags["home_user"],
+                             duration_days, max_uses, link_expires_days)
+    log.info("[APP] Invite created by %s: %s", flask_g.app_device["name"], label.strip() or "(unlabeled)")
+    libraries, _ = _plex_libraries()
+    created = next(i for i in _invites_with_grants(libraries) if i["token"] == token)
+    return jsonify({"invite": _invite_json(created)}), 201
+
+
+@api_v1.route("/invites/<token>/revoke", methods=["POST"])
+@requires_token
+def v1_revoke_invite(token):
+    if not invite_db.get(token):
+        return _api_error(404, "No such invite")
+    invite_db.revoke_invite(token)
+    return jsonify({"status": "ok"})
+
+
+@api_v1.route("/invites/grants/<int:grant_id>/revoke", methods=["POST"])
+@requires_token
+def v1_revoke_grant(grant_id):
+    plex_error = _revoke_grant(grant_id)
+    if plex_error is None:
+        return _api_error(404, "No such user")
+    if plex_error:
+        return jsonify({"status": "ok",
+                        "warning": f"Marked as revoked, but removing them from Plex failed: {plex_error}"})
+    return jsonify({"status": "ok"})
 
 
 csrf.exempt(api_v1)
