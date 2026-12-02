@@ -400,6 +400,14 @@ SECTION_MAPPING={ "/mnt/media/tv": "1", "/mnt/media/movies": "2" }
 
 Download `media-servarr-sync-vX.Y.Z.apk` from the [latest release](https://github.com/JohnFawkes/Media-Servarr-Sync/releases/latest) on your phone and open it. Android asks you to allow installs from your browser or file manager the first time. Each release's APK has a matching `.sha256` file. Later releases install over the top and keep you signed in.
 
+### Test builds
+
+Every change to the app on `dev` also publishes a test build as the **android-dev** pre-release. This link always downloads the newest one, so you can install it straight from your phone's browser:
+
+https://github.com/JohnFawkes/Media-Servarr-Sync/releases/download/android-dev/media-servarr-sync-dev.apk
+
+It installs as **Servarr Sync Dev**, a separate app from the released one, so you can keep both. Once the release signing secrets below are set, each test build installs over the previous one. Until then each is signed with a temporary key, so uninstall the old one first.
+
 ### Sign in
 
 Enter the address you open the dashboard at, as the phone reaches it: a LAN address like `http://192.168.1.10:5000`, or your reverse-proxy or VPN hostname. Then sign in with the admin username and password, or **Sign in with Plex**. Plex sign-in accepts only the Plex account the server is connected to, and only once the server has a `PLEX_TOKEN`.
@@ -442,7 +450,7 @@ cd android
 ./gradlew testDebugUnitTest    # unit and screenshot tests
 ```
 
-This needs JDK 17 or newer and the Android SDK with the API 37.2 platform. Point `ANDROID_HOME` or `android/local.properties` at the SDK. Pull requests that touch `android/` run lint, the tests and both builds; the debug APK and the screenshot-test renders are attached to the run.
+`./gradlew assembleDev` builds the test build that CI publishes as **android-dev**. This needs JDK 17 or newer and the Android SDK with the API 37.2 platform. Point `ANDROID_HOME` or `android/local.properties` at the SDK. Pull requests that touch `android/` run lint, the tests and both builds; the debug APK and the screenshot-test renders are attached to the run.
 
 ---
 
