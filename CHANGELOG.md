@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [v0.30.0] - 2026-12-02
 
 ### Added
 - **Android companion app** — a native app, **Servarr Sync**, for Android 8.0 and newer. It shows sync history with the same episode and quality tags, search and a failures filter, and **↻ Retry** on failed entries. It can notify you when a sync fails, with a Retry button on the notification; the app checks about every 15 minutes. It also has Now Playing, Plex CPU, RAM and bandwidth, and scans of a folder or a whole library. Sign in with the admin username and password, or with Plex (only the account the server is connected to). Plain `http://` addresses and certificates from your own CA work. From this release on, each GitHub release has a signed APK attached. See *Android app* in the README.
