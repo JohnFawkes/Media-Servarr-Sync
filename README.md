@@ -46,7 +46,7 @@ Sonarr / Radarr  →  media-servarr-sync  →  [rclone vfs/forget + vfs/refresh]
 - **Now Playing** — active Plex streams shown directly on the Sync tab: player info, artwork, progress bar, stream quality (including **HW Transcode** detection), and an interactive map of the player's approximate location. On wide viewports the card pins as a fixed left sidebar below the tag legend
 - **Server stats** — live CPU % and RAM % sparkline charts (System vs Plex process) and current LAN/WAN bandwidth, shown directly on the Sync tab. Powered by the Plex `/statistics/resources` and `/statistics/bandwidth` APIs; polled every 30 s with no external CDN. On wide viewports the card pins as a fixed right sidebar
 - **Full library scan** — trigger a full Plex section scan directly from the Sync tab via a library selector dropdown
-- **Invite management** — create time-limited invite links for new Plex users; configure allowed libraries, permissions, max uses, and expiry; track and revoke accepted invites
+- **Invite management** — create time-limited invite links for new Plex users; configure allowed libraries, permissions, max uses, and expiry; track and revoke accepted invites. Set `PUBLIC_URL` so the links work for people outside your network. Also in the Android app
 - **Single-page navigation** — tab switching uses PJAX (in-place content swap) with no full page reload
 - **Self-hosted fonts** — IBM Plex Mono and IBM Plex Sans are served from the container; no external CDN requests, works behind strict reverse proxies
 - **Android app** — a native companion app for sync history with Retry, failure notifications, Now Playing, server stats and scans, signed in per device. See [Android app](#android-app)
@@ -125,6 +125,7 @@ All configuration is done via environment variables (or a `.env` file in the pro
 | `NOTIFY_MENTION_ON` | | `error` | When to attach the tag: `error` (failures only) or `all` |
 | `NOTIFIARR_DELIVERY` | | `apprise` | How `notifiarr://` targets are sent: `apprise` or `direct`. See [Notifiarr](#notifiarr) |
 | `NOTIFIARR_MENTION_EMOJI` | | — | What goes in front of the tag with `direct` delivery, e.g. `🔔`. Blank for nothing |
+| `PUBLIC_URL` | | — | The address people outside your network use to reach this server, e.g. `https://sync.example.com`. Invite links use it, so a link copied from the app, or from the dashboard opened on a LAN address, still works for the person you send it to. Unset, links use the address the page or app is connected to |
 | `MEDIA_ROOT` | | `/mnt/media` | Host path to your media root, mounted into the container (only needed if `MINIMUM_AGE > 0`) |
 | `CONTAINER_MEDIA` | | `/mnt/media` | Path **inside this container** where `MEDIA_ROOT` is mounted — must match the path Plex uses to see your files |
 
@@ -395,6 +396,7 @@ SECTION_MAPPING={ "/mnt/media/tv": "1", "/mnt/media/movies": "2" }
 - **Now Playing** — active Plex streams with artwork, progress and transcode details
 - **Server** — Plex CPU and RAM, bandwidth and sync totals, updated every 5 seconds or straight away when you pull down
 - **Scan** — queue a scan of one folder, using the path as Sonarr or Radarr sees it, or a full scan of a library
+- **Invites** — create an invite link with the same choices as the dashboard (libraries, downloads, Live TV, Plex Home, how long access lasts, when the link expires, how many people can use it), then share or copy it. Revoke a link, or remove someone who joined. If the links would only work on your own network, the tab says so: set `PUBLIC_URL`
 
 ### Install
 

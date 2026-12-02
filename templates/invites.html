@@ -371,9 +371,9 @@
           </span>
         </div>
 
-        {% set invite_url = request.host_url.rstrip('/') + '/invite/' + inv.token %}
+        {% set link = invite_url(inv.token) %}
         <div class="invite-link-row">
-          <div class="invite-link" id="ilink-{{ inv.id }}">{{ invite_url }}</div>
+          <div class="invite-link" id="ilink-{{ inv.id }}">{{ link }}</div>
           <button class="btn-copy" onclick="copyLink('ilink-{{ inv.id }}', this)">Copy Link</button>
           {% if inv.is_active %}
           <form method="post" action="/invites/revoke/{{ inv.token }}" style="display:inline;" onsubmit="return confirm('Revoke this invite link?')"> {# nosemgrep: django-no-csrf-token #}

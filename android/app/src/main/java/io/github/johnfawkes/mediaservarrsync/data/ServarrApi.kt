@@ -53,4 +53,16 @@ interface ServarrApi {
 
     @GET("api/v1/stats")
     suspend fun stats(): SyncStats
+
+    @GET("api/v1/invites")
+    suspend fun invites(): InvitesResponse
+
+    @POST("api/v1/invites")
+    suspend fun createInvite(@Body body: CreateInviteRequest): CreateInviteResponse
+
+    @POST("api/v1/invites/{token}/revoke")
+    suspend fun revokeInvite(@Path("token") token: String): RevokeResponse
+
+    @POST("api/v1/invites/grants/{id}/revoke")
+    suspend fun revokeGrant(@Path("id") id: Long): RevokeResponse
 }

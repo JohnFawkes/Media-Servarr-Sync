@@ -94,6 +94,13 @@ class LiveServerTest {
         val sessions = repo.sessions()
         assertTrue("Plex is down on the test server: $sessions", sessions is ApiResult.Err && sessions.code == 503)
 
+        val made = ok(repo.createInvite(CreateInviteRequest("Live test", emptyList(), false, true, false, 0, 1, 7))).invite
+        assertTrue(made.url, made.url.endsWith("/invite/${made.token}"))
+        assertTrue(ok(repo.invites()).invites.any { it.id == made.id && it.isActive })
+        ok(repo.revokeInvite(made.token))
+        assertEquals("revoked", ok(repo.invites()).invites.first { it.id == made.id }.state)
+        assertEquals(404, (repo.revokeInvite("no-such-token") as ApiResult.Err).code)
+
         repo.signOut()
         assertNull(store.session.first())
         assertEquals("Not signed in", (repo.history(1, null, null) as ApiResult.Err).message)
