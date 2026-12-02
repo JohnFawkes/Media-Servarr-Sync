@@ -49,6 +49,7 @@ Sonarr / Radarr  →  media-servarr-sync  →  [rclone vfs/forget + vfs/refresh]
 - **Invite management** — create time-limited invite links for new Plex users; configure allowed libraries, permissions, max uses, and expiry; track and revoke accepted invites
 - **Single-page navigation** — tab switching uses PJAX (in-place content swap) with no full page reload
 - **Self-hosted fonts** — IBM Plex Mono and IBM Plex Sans are served from the container; no external CDN requests, works behind strict reverse proxies
+- **Android app** — a native companion app for sync history with Retry, failure notifications, Now Playing, server stats and scans, signed in per device. See [Android app](#android-app)
 
 ---
 
@@ -385,6 +386,66 @@ SECTION_MAPPING={ "/mnt/media/tv": "1", "/mnt/media/movies": "2" }
 
 ---
 
+## Android app
+
+**Servarr Sync** is a native Android companion app (Android 8.0 or newer). It shows the same server the web UI does:
+
+- **History** — every sync with its episodes and quality tags, searchable, filterable to failures, with **↻ Retry** on failed entries
+- **Failure alerts** — optional notifications when a sync fails, each with a **Retry** button. The app checks about every 15 minutes (Android's shortest interval for background work), and battery saving can delay a check
+- **Now Playing** — active Plex streams with artwork, progress and transcode details
+- **Server** — Plex CPU and RAM, bandwidth and sync totals
+- **Scan** — queue a scan of one folder, using the path as Sonarr or Radarr sees it, or a full scan of a library
+
+### Install
+
+Download `media-servarr-sync-vX.Y.Z.apk` from the [latest release](https://github.com/JohnFawkes/Media-Servarr-Sync/releases/latest) on your phone and open it. Android asks you to allow installs from your browser or file manager the first time. Each release's APK has a matching `.sha256` file. Later releases install over the top and keep you signed in.
+
+### Sign in
+
+Enter the address you open the dashboard at, as the phone reaches it: a LAN address like `http://192.168.1.10:5000`, or your reverse-proxy or VPN hostname. Then sign in with the admin username and password, or **Sign in with Plex**. Plex sign-in accepts only the Plex account the server is connected to, and only once the server has a `PLEX_TOKEN`.
+
+- Plain `http://` works. So does HTTPS with a certificate from your own CA, once that CA is installed on the phone (search Android's Settings for *CA certificate*)
+- After 10 failed sign-ins in 10 minutes from one address, sign-in from that address is refused for up to 10 minutes. Behind a reverse proxy every phone shares the proxy's address
+
+### Signed-in devices
+
+Each sign-in gets its own token, and the server keeps only a hash of it. Devices stay signed in until they sign out: from the app's **Settings** tab, or from the dashboard's **Settings → Connected apps**, which lists each device with when it was last used and from where. **Changing the admin password doesn't sign devices out**; sign them out under Connected apps.
+
+### Release signing (maintainers)
+
+The release workflow builds the APK from the release tag and signs it with a key kept in repository secrets. Create the key once:
+
+```bash
+keytool -genkeypair -keystore media-servarr-sync.jks -storetype PKCS12 \
+  -alias media-servarr-sync -keyalg RSA -keysize 4096 -validity 10000
+base64 -w0 media-servarr-sync.jks > media-servarr-sync.jks.b64
+```
+
+Then add these under *Settings → Secrets and variables → Actions*:
+
+| Secret | Value |
+|---|---|
+| `ANDROID_KEYSTORE_BASE64` | Contents of `media-servarr-sync.jks.b64` |
+| `ANDROID_KEYSTORE_PASSWORD` | The keystore password |
+| `ANDROID_KEY_ALIAS` | `media-servarr-sync` |
+| `ANDROID_KEY_PASSWORD` | The key password (the keystore password for a PKCS12 keystore) |
+
+Keep a backup of the `.jks` file and its password outside GitHub. Android only installs an update signed with the same key, so if the key is lost, everyone has to uninstall the app and install it again.
+
+A release is cut when changes reach `master`. The **Docker Build & Publish** workflow then calls the **Android** workflow, which attaches the APK. Run the **Android** workflow by hand with a tag (e.g. `v0.30.0`) to attach or replace the APK on an existing release.
+
+### Building the app
+
+```bash
+cd android
+./gradlew assembleDebug        # app/build/outputs/apk/debug/
+./gradlew testDebugUnitTest    # unit and screenshot tests
+```
+
+This needs JDK 17 or newer and the Android SDK with the API 37.2 platform. Point `ANDROID_HOME` or `android/local.properties` at the SDK. Pull requests that touch `android/` run lint, the tests and both builds; the debug APK and the screenshot-test renders are attached to the run.
+
+---
+
 ## Endpoints
 
 | Endpoint | Method | Auth | Description |
@@ -399,6 +460,8 @@ SECTION_MAPPING={ "/mnt/media/tv": "1", "/mnt/media/movies": "2" }
 | `/api/stats` | GET | None | Aggregate sync stats for dashboards |
 | `/api/server-stats` | GET | Session | Plex server CPU, RAM, and bandwidth stats |
 | `/api/history/<id>/retry` | POST | Session + CSRF | Queue a failed sync again (the Sync tab's ↻ Retry button) |
+| `/settings/apps/<id>/revoke` | POST | Session + CSRF | Sign a device out of the Android app (Settings → Connected apps) |
+| `/api/v1/...` | GET / POST | Bearer token | The Android app's API. `/api/v1/info` and the sign-in routes need no token |
 
 ### Health response example
 

@@ -1,0 +1,199 @@
+name: Android
+
+# Lints, tests and builds the companion app (android/) on changes to it, and
+# attaches a signed APK to a GitHub release. Releases are cut by
+# docker-publish.yml, which calls this workflow with the new tag once the
+# release exists; run it by hand with a tag to (re)attach the APK to an
+# existing release.
+on:
+  push:
+    branches: [ "main", "master", "dev" ]
+    paths:
+      - 'android/**'
+      - '.github/workflows/android.yml'
+
+  pull_request:
+    branches: [ "main", "master", "dev" ]
+    paths:
+      - 'android/**'
+      - '.github/workflows/android.yml'
+
+  workflow_dispatch:
+    inputs:
+      release-tag:
+        description: 'Attach a signed APK to this existing release (e.g. v0.30.0). Leave empty to only build and test.'
+        required: false
+        type: string
+
+  workflow_call:
+    inputs:
+      release-tag:
+        required: true
+        type: string
+    secrets:
+      ANDROID_KEYSTORE_BASE64:
+        required: false
+      ANDROID_KEYSTORE_PASSWORD:
+        required: false
+      ANDROID_KEY_ALIAS:
+        required: false
+      ANDROID_KEY_PASSWORD:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  # Maven Central rate-limits shared runner addresses now and then, so retry
+  # downloads with backoff instead of failing on the first 429, and print the
+  # cause if resolution still fails.
+  GRADLE_FLAGS: >-
+    --stacktrace
+    -Dorg.gradle.internal.repository.max.retries=8
+    -Dorg.gradle.internal.repository.initial.backoff=2000
+
+jobs:
+  check:
+    if: ${{ !inputs.release-tag }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    concurrency:
+      group: android-check-${{ github.ref }}
+      cancel-in-progress: true
+    defaults:
+      run:
+        working-directory: android
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Use JDK 21
+        run: echo "JAVA_HOME=${JAVA_HOME_21_X64}" >> "${GITHUB_ENV}"
+
+      # Matches compileSdk in app/build.gradle.kts.
+      - name: Install Android SDK packages
+        run: |
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "${SDKMANAGER}" --licenses > /dev/null
+          "${SDKMANAGER}" --install "platforms;android-37.2" "build-tools;36.1.0" > /dev/null
+
+      # Also validates gradle-wrapper.jar against Gradle's published checksums.
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-provider: basic
+
+      # The release build is unsigned here; it's built to catch R8/shrinker
+      # breakage before a release does. record=true saves the screenshot
+      # tests' renders so they can be looked at from the run.
+      - name: Lint, test and build
+        run: ./gradlew ${GRADLE_FLAGS} :app:lintDebug :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease -Proborazzi.test.record=true
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: media-servarr-sync-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload screenshots
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-screenshots
+          path: android/app/build/screenshots/
+          retention-days: 14
+
+      - name: Upload test and lint reports
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-reports
+          path: |
+            android/app/build/reports/
+            android/app/build/test-results/
+          retention-days: 14
+
+  release:
+    if: ${{ inputs.release-tag }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # gh release upload
+    defaults:
+      run:
+        working-directory: android
+
+    steps:
+      - name: Work out the app version from the tag
+        id: version
+        working-directory: .
+        env:
+          TAG: ${{ inputs.release-tag }}
+        run: |
+          if [[ ! "${TAG}" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "::error::release-tag must look like v1.2.3, got '${TAG}'"
+            exit 1
+          fi
+          MAJOR=${BASH_REMATCH[1]} MINOR=${BASH_REMATCH[2]} PATCH=${BASH_REMATCH[3]}
+          # Monotonic while minor and patch stay under 1000.
+          echo "code=$(( MAJOR * 1000000 + MINOR * 1000 + PATCH ))" >> "${GITHUB_OUTPUT}"
+          echo "name=${MAJOR}.${MINOR}.${PATCH}" >> "${GITHUB_OUTPUT}"
+
+      - name: Checkout the release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.release-tag }}
+          persist-credentials: false
+
+      - name: Use JDK 21
+        run: echo "JAVA_HOME=${JAVA_HOME_21_X64}" >> "${GITHUB_ENV}"
+
+      - name: Install Android SDK packages
+        run: |
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "${SDKMANAGER}" --licenses > /dev/null
+          "${SDKMANAGER}" --install "platforms;android-37.2" "build-tools;36.1.0" > /dev/null
+
+      # No cache for a release build: it shouldn't depend on what other runs
+      # left behind.
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-disabled: true
+
+      - name: Decode signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "${KEYSTORE_BASE64}" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 isn't set, so the APK can't be signed. See \"Android app\" in README.md for the repository secrets the release needs."
+            exit 1
+          fi
+          printf '%s' "${KEYSTORE_BASE64}" | base64 -d > "${RUNNER_TEMP}/release.keystore"
+
+      - name: Build signed release APK
+        env:
+          ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/release.keystore
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION_CODE: ${{ steps.version.outputs.code }}
+          VERSION_NAME: ${{ steps.version.outputs.name }}
+        run: ./gradlew ${GRADLE_FLAGS} :app:assembleRelease "-PappVersionCode=${VERSION_CODE}" "-PappVersionName=${VERSION_NAME}"
+
+      - name: Verify signature and attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.release-tag }}
+        run: |
+          rm -f "${RUNNER_TEMP}/release.keystore"
+          APK="media-servarr-sync-${TAG}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "${APK}"
+          "${ANDROID_HOME}/build-tools/36.1.0/apksigner" verify --print-certs "${APK}"
+          sha256sum "${APK}" > "${APK}.sha256"
+          gh release upload "${TAG}" "${APK}" "${APK}.sha256" --clobber
