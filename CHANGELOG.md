@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [v0.31.0] - 2026-12-03
 
 ### Added
 - **Invites in the Android app** — a new **Invites** tab lists every invite with its status, uses, libraries, permissions and the people who joined. Create one with the same choices as the dashboard, then send it with **Share** or **Copy**. Revoke a link, or remove someone, after confirming. The **Now Playing** tab is labelled **Playing** in the bottom bar to make room.
