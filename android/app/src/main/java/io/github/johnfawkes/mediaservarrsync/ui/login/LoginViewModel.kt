@@ -4,17 +4,17 @@ import android.os.Build
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.johnfawkes.mediaservarrsync.data.ApiResult
-import io.github.johnfawkes.mediaservarrsync.data.Repository
 import io.github.johnfawkes.mediaservarrsync.data.ServerUrls
+import io.github.johnfawkes.mediaservarrsync.data.SignInSource
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl
 import java.net.InetAddress
 
@@ -44,9 +44,10 @@ internal fun isPrivateHost(host: String): Boolean {
 }
 
 class LoginViewModel(
-    private val repo: Repository,
+    private val repo: SignInSource,
     initialServer: String = "",
     private val deviceName: String = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
+    private val pollMillis: Long = 2_000,
 ) : ViewModel() {
     private val _state = MutableStateFlow(LoginState(serverUrl = initialServer))
     val state: StateFlow<LoginState> = _state.asStateFlow()
@@ -56,6 +57,8 @@ class LoginViewModel(
     val openUrl = _openUrl.receiveAsFlow()
 
     private var plexJob: Job? = null
+    private var plexAuthUrl: String? = null
+    private val pokePlex = Channel<Unit>(Channel.CONFLATED)
 
     fun onServerUrl(v: String) = _state.update { it.copy(serverUrl = v, connectedTo = null, error = null) }
     fun onUsername(v: String) = _state.update { it.copy(username = v, error = null) }
@@ -92,6 +95,13 @@ class LoginViewModel(
         }
     }
 
+    /**
+     * While the Plex page is open in the browser tab this app is in the
+     * background, where Android freezes it and can cut its network off. So a
+     * poll that gets no answer isn't the end: keep waiting, and poll at once
+     * when the user comes back ([onResume]). Only an answer from the server
+     * (a refusal, an expired PIN) or running out of polls stops the wait.
+     */
     fun signInWithPlex() {
         val base = _state.value.connectedTo ?: return
         plexJob?.cancel()
@@ -101,21 +111,44 @@ class LoginViewModel(
                 is ApiResult.Ok -> r.value
                 is ApiResult.Err -> { _state.update { it.copy(busy = false, error = r.message) }; return@launch }
             }
+            plexAuthUrl = pin.authUrl
+            pokePlex.tryReceive()                      // drop a poke from before this sign-in
             _state.update { it.copy(busy = false, waitingForPlex = true) }
             _openUrl.send(pin.authUrl)
-            repeat(150) {                              // ~5 minutes at 2 s
-                delay(2_000)
+            repeat(PLEX_POLLS) {
+                withTimeoutOrNull(pollMillis) { pokePlex.receive() }
                 when (val r = repo.plexPoll(base, pin, deviceName)) {
                     is ApiResult.Ok -> if (r.value) { _state.update { it.copy(waitingForPlex = false) }; return@launch }
-                    is ApiResult.Err -> { _state.update { it.copy(waitingForPlex = false, error = r.message) }; return@launch }
+                    is ApiResult.Err -> if (!r.noResponse) {
+                        _state.update { it.copy(waitingForPlex = false, error = r.message) }
+                        return@launch
+                    }
+                    // No answer at all, which in the background is expected. Keep waiting.
                 }
             }
             _state.update { it.copy(waitingForPlex = false, error = "Plex sign-in timed out. Try again.") }
         }
     }
 
+    /** The app is in front again, usually back from the Plex tab: check straight away. */
+    fun onResume() {
+        if (_state.value.waitingForPlex) pokePlex.trySend(Unit)
+    }
+
+    /** Opens the Plex page again, e.g. after the tab was closed before signing in. */
+    fun reopenPlex() {
+        val url = plexAuthUrl ?: return
+        if (_state.value.waitingForPlex) _openUrl.trySend(url)
+    }
+
     fun cancelPlex() {
         plexJob?.cancel()
+        plexAuthUrl = null
         _state.update { it.copy(waitingForPlex = false, busy = false) }
+    }
+
+    companion object {
+        /** About five minutes of polling while the app is in front. */
+        const val PLEX_POLLS = 150
     }
 }

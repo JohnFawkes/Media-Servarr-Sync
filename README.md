@@ -422,7 +422,7 @@ It installs as **Servarr Sync Dev**, a separate app from the released one, so yo
 
 ### Sign in
 
-Enter the address you open the dashboard at, as the phone reaches it: a LAN address like `http://192.168.1.10:5000`, or your reverse-proxy or VPN hostname. Then sign in with the admin username and password, or **Sign in with Plex**. Plex sign-in accepts only the Plex account the server is connected to, and only once the server has a `PLEX_TOKEN`.
+Enter the address you open the dashboard at, as the phone reaches it: a LAN address like `http://192.168.1.10:5000`, or your reverse-proxy or VPN hostname. Then sign in with the admin username and password, or **Sign in with Plex**. Plex sign-in accepts only the Plex account the server is connected to, and only once the server has a `PLEX_TOKEN`. It opens Plex's page in a browser tab; after signing in there, come back to the app (the Plex page doesn't close by itself) and it finishes signing you in.
 
 - Plain `http://` works. So does HTTPS with a certificate from your own CA, once that CA is installed on the phone (search Android's Settings for *CA certificate*)
 - After 10 failed sign-ins in 10 minutes from one address, sign-in from that address is refused for up to 10 minutes. Behind a reverse proxy every phone shares the proxy's address

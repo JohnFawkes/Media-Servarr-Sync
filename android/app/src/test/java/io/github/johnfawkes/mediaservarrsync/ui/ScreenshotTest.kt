@@ -107,6 +107,10 @@ class ScreenshotTest {
         LoginContent(LoginState(connectedTo = ServerUrls.normalize("https://sync.example.com"), username = "admin", plexAvailable = true))
     }
 
+    @Test fun login_plex_waiting() = shot("2b_login_plex_waiting") {
+        LoginContent(LoginState(connectedTo = ServerUrls.normalize("https://sync.example.com"), plexAvailable = true, waitingForPlex = true))
+    }
+
     @Test fun history_all() = shot("3_history") {
         Chrome("History", 0) { HistoryContent(HistoryState(items = history.items, total = history.total, page = 1, totalPages = 1, loading = false)) }
     }
