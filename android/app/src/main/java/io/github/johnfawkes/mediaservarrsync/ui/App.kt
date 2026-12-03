@@ -1,6 +1,7 @@
 package io.github.johnfawkes.mediaservarrsync.ui
 
 import android.Manifest
+import android.content.ClipData
 import android.content.Intent
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -13,6 +14,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -33,7 +35,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -56,6 +61,10 @@ import io.github.johnfawkes.mediaservarrsync.ui.login.LoginScreen
 import io.github.johnfawkes.mediaservarrsync.ui.login.LoginViewModel
 import io.github.johnfawkes.mediaservarrsync.ui.nowplaying.NowPlayingContent
 import io.github.johnfawkes.mediaservarrsync.ui.nowplaying.NowPlayingViewModel
+import io.github.johnfawkes.mediaservarrsync.data.CreateInviteRequest
+import io.github.johnfawkes.mediaservarrsync.ui.invites.InviteSource
+import io.github.johnfawkes.mediaservarrsync.ui.invites.InvitesScreen
+import io.github.johnfawkes.mediaservarrsync.ui.invites.InvitesViewModel
 import io.github.johnfawkes.mediaservarrsync.ui.scan.ScanContent
 import io.github.johnfawkes.mediaservarrsync.ui.scan.ScanViewModel
 import io.github.johnfawkes.mediaservarrsync.ui.server.ServerContent
@@ -72,11 +81,13 @@ sealed interface Auth {
     data class SignedIn(val session: Session) : Auth
 }
 
-private enum class Tab(val route: String, val label: String, val icon: ImageVector) {
+/** [short] is the bottom-bar label: five tabs leave no room for "Now Playing". */
+private enum class Tab(val route: String, val label: String, val icon: ImageVector, val short: String = label) {
     History("history", "History", Icons.Outlined.History),
-    NowPlaying("now", "Now Playing", Icons.Outlined.PlayCircle),
+    NowPlaying("now", "Now Playing", Icons.Outlined.PlayCircle, short = "Playing"),
     Server("server", "Server", Icons.Outlined.Dns),
     Scan("scan", "Scan", Icons.Outlined.FolderOpen),
+    Invites("invites", "Invites", Icons.Outlined.PersonAdd),
 }
 
 @Composable
@@ -114,9 +125,20 @@ private fun SignedInApp(container: AppContainer, session: Session, openFailed: B
     val nowPlaying = viewModel(key = "now-${session.serverUrl}") { NowPlayingViewModel(repo::sessions) }
     val server = viewModel(key = "server-${session.serverUrl}") { ServerViewModel(repo::serverStats, repo::syncStats) }
     val scan = viewModel(key = "scan-${session.serverUrl}") { ScanViewModel(repo::scanPath, repo::libraries, repo::scanLibrary) }
+    val invites = viewModel(key = "invites-${session.serverUrl}") {
+        InvitesViewModel(object : InviteSource {
+            override suspend fun invites() = repo.invites()
+            override suspend fun libraries() = repo.libraries()
+            override suspend fun create(request: CreateInviteRequest) = repo.createInvite(request)
+            override suspend fun revokeInvite(token: String) = repo.revokeInvite(token)
+            override suspend fun revokeGrant(id: Long) = repo.revokeGrant(id)
+        })
+    }
+    val clipboard = LocalClipboard.current
 
     LaunchedEffect(history) { history.messages.collect { snackbar.showSnackbar(it) } }
     LaunchedEffect(scan) { scan.messages.collect { snackbar.showSnackbar(it) } }
+    LaunchedEffect(invites) { invites.messages.collect { snackbar.showSnackbar(it) } }
     LaunchedEffect(openFailed) {
         if (openFailed) {
             history.setFilter(StatusFilter.FAILED)
@@ -163,7 +185,7 @@ private fun SignedInApp(container: AppContainer, session: Session, openFailed: B
                             }
                         },
                         icon = { Icon(tab.icon, null) },
-                        label = { Text(tab.label) },
+                        label = { Text(tab.short, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     )
                 }
             }
@@ -184,11 +206,38 @@ private fun SignedInApp(container: AppContainer, session: Session, openFailed: B
             composable(Tab.Server.route) {
                 val s by server.state.collectAsStateWithLifecycle()
                 PollWhileVisible(server, 5_000) { server.refresh() }
-                ServerContent(s)
+                ServerContent(s, onRefresh = server::pullRefresh)
             }
             composable(Tab.Scan.route) {
                 val s by scan.state.collectAsStateWithLifecycle()
                 ScanContent(s, scan::onPath, scan::queuePath, scan::scan)
+            }
+            composable(Tab.Invites.route) {
+                val s by invites.state.collectAsStateWithLifecycle()
+                InvitesScreen(
+                    state = s,
+                    onRefresh = invites::refresh,
+                    onNew = invites::newInvite,
+                    onDraft = invites::editDraft,
+                    onCreate = invites::create,
+                    onCancelDraft = invites::cancelDraft,
+                    onDismissCreated = invites::dismissCreated,
+                    onShare = { inv ->
+                        val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+                            .putExtra(Intent.EXTRA_SUBJECT, "Plex invite")
+                            .putExtra(Intent.EXTRA_TEXT, inv.url)
+                        context.startActivity(Intent.createChooser(send, "Share invite"))
+                    },
+                    onCopy = { inv ->
+                        scope.launch {
+                            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Invite link", inv.url)))
+                            // Android 13+ confirms a copy itself.
+                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) snackbar.showSnackbar("Link copied")
+                        }
+                    },
+                    onRevokeInvite = invites::revokeInvite,
+                    onRevokeGrant = invites::revokeGrant,
+                )
             }
             composable("settings") {
                 val alerts by container.sessions.alerts.collectAsStateWithLifecycle(null)

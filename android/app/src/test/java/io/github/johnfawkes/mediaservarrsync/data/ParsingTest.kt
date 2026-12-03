@@ -65,4 +65,35 @@ class ParsingTest {
             """{"id":1,"ts":"2026-12-01T10:00:00+00:00","label":"SONARR","path":"/x/","status":"ok","something_new":[1,2]}""")
         assertFalse(item.failed)
     }
+
+    @Test fun invitesInEveryState() {
+        val r = ApiJson.decodeFromString<InvitesResponse>(Fixtures.read("invites"))
+        assertEquals("https://sync.example.com", r.publicUrl)
+        assertEquals(listOf("full", "active", "revoked", "active", "expired"), r.invites.map { it.state })
+        val (sam, family, _, unlabeled, old) = r.invites
+        assertEquals("https://sync.example.com/invite/invite-token-sam", sam.url)
+        assertEquals(listOf("TV Shows", "Movies"), sam.sectionNames)
+        assertEquals(1 to 1, sam.uses to sam.maxUses)
+        assertEquals("sam_watches", sam.grants.single().plexUsername)
+        assertTrue(sam.grants.single().accessExpiresAt != null && !sam.isActive)
+        assertTrue(family.isActive && family.allowSync && family.homeUser && family.allowChannels)
+        assertEquals(null, family.linkExpiresAt)
+        assertEquals(0, family.maxUses)
+        assertEquals(listOf("mum", "grandad").sorted(), family.grants.map { it.plexUsername }.sorted())
+        assertEquals("", unlabeled.label)
+        assertTrue(old.grants.single().revoked)
+
+        val made = ApiJson.decodeFromString<CreateInviteResponse>(Fixtures.read("invite_created")).invite
+        assertEquals("Alex" to listOf("1"), made.label to made.sectionIds)
+        assertEquals(listOf("TV Shows"), made.sectionNames)
+        val warn = ApiJson.decodeFromString<RevokeResponse>(Fixtures.read("grant_revoked_warning"))
+        assertTrue(warn.warning!!.contains("Plex isn't connected"))
+    }
+
+    @Test fun createInviteRequestUsesTheServersFieldNames() {
+        assertEquals(
+            """{"label":"Sam","section_ids":["1"],"allow_sync":true,"allow_channels":false,"home_user":true,"duration_days":30,"max_uses":0,"link_expires_days":7}""",
+            ApiJson.encodeToString(CreateInviteRequest("Sam", listOf("1"), true, false, true, 30, 0, 7)),
+        )
+    }
 }
