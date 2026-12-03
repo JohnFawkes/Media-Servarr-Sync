@@ -398,6 +398,7 @@ SECTION_MAPPING={ "/mnt/media/tv": "1", "/mnt/media/movies": "2" }
 - **Server** — Plex CPU and RAM, bandwidth and sync totals, updated every 5 seconds or straight away when you pull down
 - **Scan** — queue a scan of one folder, using the path as Sonarr or Radarr sees it, or a full scan of a library
 - **Invites** — create an invite link with the same choices as the dashboard (libraries, downloads, Live TV, Plex Home, how long access lasts, when the link expires, how many people can use it), then share or copy it. Revoke a link, or remove someone who joined. If the links would only work on your own network, the tab says so: set `PUBLIC_URL`
+- **App updates** — check for a newer version from Settings, then download and install it without leaving the app (see *Updates* below)
 
 ### Install
 
@@ -410,6 +411,14 @@ Every change to the app on `dev` also publishes a test build as the **android-de
 https://github.com/JohnFawkes/Media-Servarr-Sync/releases/download/android-dev/media-servarr-sync-dev.apk
 
 It installs as **Servarr Sync Dev**, a separate app from the released one, so you can keep both. Once the release signing secrets below are set, each test build installs over the previous one. Until then each is signed with a temporary key, so uninstall the old one first.
+
+### Updates
+
+**Settings → App updates → Check for updates** asks GitHub whether there's something newer. If there is, **Download and install** downloads it (progress shows in the app and in the notification shade) and then opens Android's installer. The first time, Android asks you to let Servarr Sync install apps; allow it, come back and tap **Install**. If the download fails, **Download in browser** fetches the same APK.
+
+- The released app checks for the newest release that has an APK attached, and **Servarr Sync Dev** for the newest android-dev test build. Debug builds don't check.
+- An update only installs over the app you have when both are signed with the same key. A build signed with a temporary key (see *Test builds*) has to be uninstalled first.
+- The check goes straight from the phone to GitHub's public API, which allows 60 checks an hour from one network address. Nothing about your server is sent.
 
 ### Sign in
 

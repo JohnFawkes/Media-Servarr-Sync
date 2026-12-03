@@ -3,6 +3,9 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Settings → App updates hands a downloaded update to the system installer.
+         Android still asks the user before the first install from this app. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- allowBackup=false: the sign-in token must not leave the device in a backup. -->
     <application
@@ -31,5 +34,16 @@
         <receiver
             android:name=".work.RetryReceiver"
             android:exported="false" />
+
+        <!-- Lets the installer read a downloaded update (update/ApkDownloads.kt). -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.updates"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/update_paths" />
+        </provider>
     </application>
 </manifest>

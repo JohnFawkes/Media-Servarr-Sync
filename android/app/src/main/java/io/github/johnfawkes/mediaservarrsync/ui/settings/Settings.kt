@@ -30,6 +30,7 @@ import io.github.johnfawkes.mediaservarrsync.ui.components.SectionCard
 import io.github.johnfawkes.mediaservarrsync.ui.theme.Mono
 import io.github.johnfawkes.mediaservarrsync.ui.theme.Palette
 import io.github.johnfawkes.mediaservarrsync.ui.theme.accentOutlinedColors
+import io.github.johnfawkes.mediaservarrsync.update.UpdateState
 
 data class SettingsState(
     val serverUrl: String = "",
@@ -46,6 +47,8 @@ fun SettingsContent(
     onAllowNotifications: () -> Unit = {},
     onOpenDashboard: () -> Unit = {},
     onSignOut: () -> Unit = {},
+    update: UpdateState? = null,
+    updateActions: UpdateActions = UpdateActions(),
 ) {
     var confirmSignOut by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -70,6 +73,7 @@ fun SettingsContent(
                 TextButton(onClick = onAllowNotifications) { Text("Allow notifications") }
             }
         }
+        if (update != null) AppUpdateCard(update, updateActions)
         SectionCard("This device") {
             Text("Signing out removes this device's access. You can also sign devices out from the dashboard's Settings page, under Connected apps.",
                 color = Palette.Muted, style = MaterialTheme.typography.bodySmall)
