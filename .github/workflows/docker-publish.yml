@@ -13,6 +13,9 @@ on:
       - 'requirements.txt'
       - 'templates/**'
       - 'static/**'
+      # This workflow also cuts the release (and its android-apk job attaches
+      # the APK), so a merge to master that only changes the app must run it too.
+      - 'android/**'
 
   workflow_dispatch:
 
