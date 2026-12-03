@@ -52,6 +52,9 @@ import io.github.johnfawkes.mediaservarrsync.ui.server.ServerContent
 import io.github.johnfawkes.mediaservarrsync.ui.server.ServerState
 import io.github.johnfawkes.mediaservarrsync.ui.settings.SettingsContent
 import io.github.johnfawkes.mediaservarrsync.ui.settings.SettingsState
+import io.github.johnfawkes.mediaservarrsync.update.AppUpdate
+import io.github.johnfawkes.mediaservarrsync.update.UpdatePhase
+import io.github.johnfawkes.mediaservarrsync.update.UpdateState
 import io.github.johnfawkes.mediaservarrsync.ui.theme.Palette
 import io.github.johnfawkes.mediaservarrsync.ui.theme.ServarrTheme
 import org.junit.Rule
@@ -147,8 +150,17 @@ class ScreenshotTest {
         }
     }
 
+    private val appUpdate = AppUpdate("0.32.0", "https://github.com/JohnFawkes/Media-Servarr-Sync/releases/download/v0.32.0/media-servarr-sync-v0.32.0.apk",
+        "media-servarr-sync-v0.32.0.apk", 2_236_382, "https://github.com/JohnFawkes/Media-Servarr-Sync/releases/tag/v0.32.0")
+
     @Test fun settings() = shot("8_settings") {
-        SettingsContent(SettingsState(serverUrl = "https://sync.example.com/", alertsEnabled = true, appVersion = "0.30.0"))
+        SettingsContent(SettingsState(serverUrl = "https://sync.example.com/", alertsEnabled = true, appVersion = "0.31.1"),
+            update = UpdateState("0.31.1", phase = UpdatePhase.Available(appUpdate)))
+    }
+
+    @Test fun settings_downloading() = shot("8b_settings_downloading") {
+        SettingsContent(SettingsState(serverUrl = "https://sync.example.com/", alertsEnabled = true, appVersion = "0.31.1"),
+            update = UpdateState("0.31.1", phase = UpdatePhase.Downloading(appUpdate, 62)))
     }
 
     // Real invites from the server, with dates moved relative to now so they read naturally.
