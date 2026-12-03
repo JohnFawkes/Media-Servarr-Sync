@@ -3098,27 +3098,14 @@ def api_plex_update():
     return jsonify(data)
 
 
-@app.route('/api/stats', methods=['GET'])
-def api_stats():
-    """Aggregate stats endpoint — designed for Homepage customapi widget.
-
-    Example Homepage widget config:
-        widget:
-          type: customapi
-          url: http://<host>:5000/api/stats
-          refreshInterval: 30000
-          mappings:
-            - field: syncs.total    label: Total    format: number
-            - field: syncs.ok       label: Success  format: number
-            - field: syncs.failed   label: Failed   format: number
-            - field: queue.depth    label: Queued   format: number
-    """
-    stats = history.get_stats()
+def _stats_payload(stats: Optional[dict] = None) -> dict:
+    """Aggregate sync and queue stats: /api/stats and the Stats tab."""
+    stats = stats or history.get_stats()
     last  = stats["last_sync"]
     with _in_flight_lock:
         in_flight_count = len(_in_flight)
         deferred_count = len(_cooldown_pending)
-    return jsonify({
+    return {
         "syncs": {
             "total":          stats["total"],
             "ok":             stats["successful"],
@@ -3143,7 +3130,54 @@ def api_stats():
             "path":   last["path"]   if last else None,
         },
         "retention_days": HISTORY_DAYS,
+    }
+
+
+def _demo_stats_payload() -> dict:
+    """The Stats tab in demo mode, counted from the same fake history the
+    Sync tab shows. The queue is empty: demo mode never queues anything."""
+    rows = _demo_history()
+    durations = [r.get("duration_s") or 0 for r in rows]
+    last = rows[0] if rows else None
+    payload = _stats_payload({
+        "total":      len(rows),
+        "successful": sum(r["status"] == "ok" for r in rows),
+        "failed":     sum(r["status"] == "error" for r in rows),
+        "sonarr":     sum(r["label"] == "SONARR" for r in rows),
+        "radarr":     sum(r["label"] == "RADARR" for r in rows),
+        "manual":     sum(r["label"] == "MANUAL" for r in rows),
+        "avg_duration_s": round(sum(durations) / len(durations), 2) if durations else 0.0,
+        "last_sync": last and {k: last[k] for k in ("ts", "status", "label", "path")},
     })
+    payload["queue"] = {"depth": 0, "in_flight": 0, "deferred": 0}
+    payload["worker"] = {"alive": True}
+    return payload
+
+
+@app.route('/api/stats', methods=['GET'])
+def api_stats():
+    """Aggregate stats endpoint — designed for Homepage customapi widget.
+
+    Example Homepage widget config:
+        widget:
+          type: customapi
+          url: http://<host>:5000/api/stats
+          refreshInterval: 30000
+          mappings:
+            - field: syncs.total    label: Total    format: number
+            - field: syncs.ok       label: Success  format: number
+            - field: syncs.failed   label: Failed   format: number
+            - field: queue.depth    label: Queued   format: number
+    """
+    return jsonify(_stats_payload())
+
+
+@app.route('/stats', methods=['GET'])
+@requires_auth
+def stats_page():
+    """Stats tab: the sync totals and queue the companion app's Server tab shows."""
+    demo = bool(session.get('demo'))
+    return render_template('stats.html', stats=_demo_stats_payload() if demo else _stats_payload(), demo=demo)
 
 
 

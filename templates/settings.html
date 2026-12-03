@@ -43,8 +43,8 @@
     font-family: 'IBM Plex Mono', monospace; font-size: 18px;
     font-weight: 600; letter-spacing: 0.04em; color: var(--accent);
   }
-  .header-meta { display: flex; flex-direction: column; gap: 5px; flex: 1; }
-  .header-nav  { display: flex; gap: 6px; }
+  .header-meta { display: flex; flex-direction: column; gap: 5px; flex: 1; min-width: 0; }
+  .header-nav  { display: flex; flex-wrap: wrap; gap: 6px; }
   .nav-link {
     font-family: 'IBM Plex Mono', monospace; font-size: 10px;
     letter-spacing: 0.08em; text-transform: uppercase;
@@ -224,6 +224,7 @@
       <h1>MEDIA SERVARR SYNC</h1>
       <nav class="header-nav">
         <a href="/" class="nav-link">Sync</a>
+        <a href="/stats" class="nav-link">Stats</a>
         <a href="/invites" class="nav-link">Invites</a>
         <a href="/settings" class="nav-link active">Settings</a>
       </nav>
