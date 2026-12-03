@@ -19,6 +19,13 @@ sealed interface ApiResult<out T> {
     data class Err(val message: String, val code: Int = 0) : ApiResult<Nothing> {
         /** The server no longer accepts this device's token. */
         val signedOut: Boolean get() = code == 401
+
+        /** Nothing came back: no connection, a timeout, or Android cut a background app off. */
+        val noResponse: Boolean get() = code == NO_RESPONSE
+
+        companion object {
+            const val NO_RESPONSE = -1
+        }
     }
 }
 
@@ -85,7 +92,7 @@ object ApiClient {
         val serverMessage = runCatching { ApiJson.decodeFromString<ErrorBody>(body).error }.getOrNull()
         ApiResult.Err(serverMessage ?: httpMessage(e.code()), e.code())
     } catch (e: IOException) {
-        ApiResult.Err("Can't reach the server. Check the address and your connection.")
+        ApiResult.Err("Can't reach the server. Check the address and your connection.", ApiResult.Err.NO_RESPONSE)
     } catch (e: kotlinx.serialization.SerializationException) {
         ApiResult.Err("The server sent a response this app doesn't understand. Is it up to date?")
     } catch (e: IllegalArgumentException) {

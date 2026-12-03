@@ -58,6 +58,9 @@ class ApiClientTest {
     @Test fun unreachableServer() = runTest {
         val dead = "http://127.0.0.1:1/".toHttpUrl()
         val api = ApiClient.api(dead, ApiClient.httpClient { null })
-        assertTrue((ApiClient.call { api.info() } as ApiResult.Err).message.startsWith("Can't reach the server"))
+        val err = ApiClient.call { api.info() } as ApiResult.Err
+        assertTrue(err.message.startsWith("Can't reach the server"))
+        // Plex sign-in keeps waiting through this, and only this, kind of failure.
+        assertTrue(err.noResponse)
     }
 }

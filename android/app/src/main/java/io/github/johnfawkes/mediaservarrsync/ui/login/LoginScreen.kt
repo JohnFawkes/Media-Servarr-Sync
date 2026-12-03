@@ -41,6 +41,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.johnfawkes.mediaservarrsync.ui.components.ErrorRow
 import io.github.johnfawkes.mediaservarrsync.ui.theme.Mono
@@ -54,11 +56,13 @@ fun LoginScreen(vm: LoginViewModel) {
     LaunchedEffect(vm) {
         vm.openUrl.collect { url -> CustomTabsIntent.Builder().build().launchUrl(context, url.toUri()) }
     }
+    // Back from the Plex tab: finish signing in now rather than at the next poll.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { vm.onResume() }
     LoginContent(
         state = state,
         onServerUrl = vm::onServerUrl, onUsername = vm::onUsername, onPassword = vm::onPassword,
         onConnect = vm::connect, onSignIn = vm::signIn, onPlex = vm::signInWithPlex,
-        onCancelPlex = vm::cancelPlex, onChangeServer = vm::changeServer,
+        onCancelPlex = vm::cancelPlex, onReopenPlex = vm::reopenPlex, onChangeServer = vm::changeServer,
     )
 }
 
@@ -72,6 +76,7 @@ fun LoginContent(
     onSignIn: () -> Unit = {},
     onPlex: () -> Unit = {},
     onCancelPlex: () -> Unit = {},
+    onReopenPlex: () -> Unit = {},
     onChangeServer: () -> Unit = {},
 ) {
     Column(
@@ -118,8 +123,14 @@ fun LoginContent(
                 if (state.waitingForPlex) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                        Text("Waiting for Plex sign-in in your browser…", modifier = Modifier.weight(1f))
+                        Text("Waiting for Plex sign-in…", modifier = Modifier.weight(1f))
                     }
+                    Text(
+                        "Sign in to Plex in the browser tab, then come back to this app. The Plex page doesn't close by itself, " +
+                            "and Android pauses this app while the tab is open, so it finishes signing you in when you return.",
+                        color = Palette.Muted, style = MaterialTheme.typography.bodySmall,
+                    )
+                    TextButton(onClick = onReopenPlex) { Text("Open the Plex page again") }
                     OutlinedButton(onClick = onCancelPlex, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
                 } else {
                     OutlinedTextField(
