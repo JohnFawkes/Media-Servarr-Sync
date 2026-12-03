@@ -8,6 +8,16 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 
+/** What the sign-in screen needs; [Repository] in the app, a fake in tests. */
+interface SignInSource {
+    suspend fun serverInfo(base: HttpUrl): ApiResult<ServerInfo>
+    suspend fun signIn(base: HttpUrl, username: String, password: String, device: String): ApiResult<Unit>
+    suspend fun plexStart(base: HttpUrl): ApiResult<PlexStart>
+
+    /** Ok(true) once signed in, Ok(false) while the PIN isn't claimed yet. */
+    suspend fun plexPoll(base: HttpUrl, pin: PlexStart, device: String): ApiResult<Boolean>
+}
+
 /**
  * Everything the screens and background work need from the server. Holds the
  * one OkHttpClient (shared with image loading) and rebuilds the Retrofit
@@ -17,7 +27,7 @@ class Repository(
     private val sessions: SessionStore,
     scope: CoroutineScope,
     clientFactory: (() -> Session?) -> OkHttpClient = ApiClient::httpClient,
-) {
+) : SignInSource {
     val session: StateFlow<Session?> = sessions.session.stateIn(scope, SharingStarted.Eagerly, null)
 
     val httpClient: OkHttpClient = clientFactory { session.value }
@@ -40,22 +50,22 @@ class Repository(
 
     // --- sign-in (no token yet) -------------------------------------------
 
-    suspend fun serverInfo(base: HttpUrl): ApiResult<ServerInfo> = ApiClient.call {
+    override suspend fun serverInfo(base: HttpUrl): ApiResult<ServerInfo> = ApiClient.call {
         val info = apiFor(base).info()
         require(info.app == "media-servarr-sync") { "That address isn't a Media Servarr Sync server." }
         info
     }
 
-    suspend fun signIn(base: HttpUrl, username: String, password: String, device: String): ApiResult<Unit> {
+    override suspend fun signIn(base: HttpUrl, username: String, password: String, device: String): ApiResult<Unit> {
         val r = ApiClient.call { apiFor(base).login(LoginRequest(username, password, device)) }
         if (r is ApiResult.Ok) sessions.signIn(base.toString(), r.value.token)
         return when (r) { is ApiResult.Ok -> ApiResult.Ok(Unit); is ApiResult.Err -> r }
     }
 
-    suspend fun plexStart(base: HttpUrl): ApiResult<PlexStart> = ApiClient.call { apiFor(base).plexStart() }
+    override suspend fun plexStart(base: HttpUrl): ApiResult<PlexStart> = ApiClient.call { apiFor(base).plexStart() }
 
     /** Ok(true) once signed in, Ok(false) while the PIN isn't claimed yet. */
-    suspend fun plexPoll(base: HttpUrl, pin: PlexStart, device: String): ApiResult<Boolean> {
+    override suspend fun plexPoll(base: HttpUrl, pin: PlexStart, device: String): ApiResult<Boolean> {
         val r = ApiClient.call { apiFor(base).plexPoll(PlexPollRequest(pin.id, pin.pollSecret, device)) }
         if (r !is ApiResult.Ok) return r as ApiResult.Err
         val token = r.value.token

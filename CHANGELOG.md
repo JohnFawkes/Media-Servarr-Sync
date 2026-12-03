@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+- **Signing in with Plex in the Android app never finished** — while the Plex page is open in the browser, Android pauses the app and can cut off its network. The app took the first failed check as final and stopped waiting, so finishing on the Plex page didn't sign you in. It now keeps waiting through those failures and checks the moment you come back to the app. The waiting screen says to return to the app after signing in, since the Plex page doesn't close by itself, and has **Open the Plex page again** in case the tab was closed early.
+
+---
+
 ## [v0.32.0] - 2026-12-03
 
 ### Added
