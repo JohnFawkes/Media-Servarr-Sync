@@ -59,6 +59,7 @@ templates/
   manual_ui.html        Outer shell (header, PJAX script, nav); also serves the Sync tab page-content,
                         which includes Now Playing (active Plex streams + geolocation maps),
                         Server Stats, and the full-library-scan picker
+  stats.html            Stats tab: sync totals and queue from _stats_payload(), polled from /api/stats
   invites.html          Invite management page (create / revoke invite links and grants)
   invite_onboard.html   Public invite acceptance flow (/invite/<token> and /invite/<token>/accept) — unrelated to onboarding.html, which is the admin first-run setup
 android/                Companion Android app (Kotlin + Jetpack Compose), its own Gradle build
@@ -91,6 +92,7 @@ android/                Companion Android app (Kotlin + Jetpack Compose), its ow
 - **Deduplication** — duplicate webhooks for the same folder are merged while a task is in-flight
 - **Quality/custom format caching** — fetched from Sonarr/Radarr API, refreshed every 6 hours
 - **PJAX navigation** — nav-link clicks swap only `#page-content` and `#page-style` in-place; `manual_ui.html` is the persistent outer shell and all other page templates supply only their inner content block. Cleanup callbacks registered as `window.__pjaxCleanup` are called before each swap.
+- **Tab pages are whole documents** — every tab template (`manual_ui.html`, `stats.html`, `invites.html`, `settings.html`) carries its own head CSS, header and nav, and PJAX swaps in the new page's `#page-content` and `#page-style`. A new tab therefore needs its nav link added to every template, and its `#page-style` must hold all the CSS the page needs, header included. `.header-nav` wraps, so the nav fits on a phone. `/api/stats` and the Stats tab share `_stats_payload()`; the tab polls `/api/stats` every 5 s while visible and clears its timer in `window.__pjaxCleanup`
 - **Sync-tab-only chrome** — the tag legend (`.legend`) and back-to-top button (`#back-to-top`) are only relevant on the Sync tab; the PJAX handler hides them on navigation away and re-injects them from the fetched HTML when returning to `/` if they were never in the DOM.
 
 ### Flask Routes
@@ -100,6 +102,7 @@ android/                Companion Android app (Kotlin + Jetpack Compose), its ow
 | `/webhook/sonarr` | POST | none (CSRF exempt) | Sonarr webhook receiver |
 | `/webhook/radarr` | POST | none (CSRF exempt) | Radarr webhook receiver |
 | `/` | GET/POST | session | Sync tab — manual scan UI + history |
+| `/stats` | GET | session | Stats tab: sync totals and queue (demo mode counts `_demo_history()`) |
 | `/invites` | GET | session | Invite management tab |
 | `/invites/create` | POST | session | Create a new invite link |
 | `/invites/revoke/<token>` | POST | session | Revoke an invite link |

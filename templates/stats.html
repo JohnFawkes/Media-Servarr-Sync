@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Stats · Plex Dashboard</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'><rect width='24' height='24' rx='4' fill='%230d0d0f'/><path stroke='%23e5a00d' stroke-width='2' stroke-linecap='round' d='M20 12a8 8 0 1 1-1.6-4.8'/><polyline stroke='%23e5a00d' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' points='20,4 20,8 16,8'/></svg>">
+
+<meta name="theme-color" content="#e5a00d">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="ServarrSync">
+<link rel="apple-touch-icon" href="/static/icon.svg">
+<link rel="stylesheet" href="/static/fonts.css">
+<style id="page-style">
+
+  :root {
+    --bg: #0d0d0f; --surface: #161618; --border: #2a2a2e;
+    --accent: #e5a00d; --accent-dim: rgba(229,160,13,0.12);
+    --text: #e8e8e8; --muted: #666;
+    --success: #4ade80; --warn: #fb923c; --error: #f87171; --info: #60a5fa;
+    --radius: 4px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: var(--bg); color: var(--text);
+    font-family: 'IBM Plex Sans', sans-serif; font-size: 14px;
+    min-height: 100vh; display: flex; flex-direction: column;
+    align-items: center; padding: 48px 20px;
+  }
+
+  .shell { width: 100%; max-width: 720px; }
+
+  header {
+    display: flex; align-items: center; gap: 12px;
+    margin-bottom: 36px; border-bottom: 1px solid var(--border);
+    padding-bottom: 20px;
+  }
+  .logo-icon { flex-shrink: 0; filter: drop-shadow(0 0 6px rgba(229,160,13,0.5)); }
+  h1 {
+    font-family: 'IBM Plex Mono', monospace; font-size: 18px;
+    font-weight: 600; letter-spacing: 0.04em; color: var(--accent);
+  }
+  .header-meta { display: flex; flex-direction: column; gap: 5px; flex: 1; min-width: 0; }
+  .header-nav  { display: flex; flex-wrap: wrap; gap: 6px; }
+  .nav-link {
+    font-family: 'IBM Plex Mono', monospace; font-size: 10px;
+    letter-spacing: 0.08em; text-transform: uppercase;
+    color: var(--muted); text-decoration: none;
+    padding: 2px 8px; border: 1px solid var(--border); border-radius: var(--radius);
+    transition: color 0.15s, border-color 0.15s;
+  }
+  .nav-link:hover  { color: var(--text); border-color: var(--text); }
+  .nav-link.active { color: var(--accent); border-color: var(--accent); background: var(--accent-dim); }
+  a.logout {
+    font-family: 'IBM Plex Mono', monospace; font-size: 11px;
+    letter-spacing: 0.06em; text-transform: uppercase;
+    color: var(--muted); text-decoration: none;
+    padding: 4px 10px; border: 1px solid var(--border); border-radius: var(--radius);
+    transition: color 0.15s, border-color 0.15s;
+  }
+  a.logout:hover { color: var(--error); border-color: var(--error); }
+
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 24px; margin-bottom: 16px;
+  }
+  .card-label {
+    font-family: 'IBM Plex Mono', monospace; font-size: 10px;
+    letter-spacing: 0.1em; text-transform: uppercase;
+    color: var(--muted); margin-bottom: 18px;
+  }
+
+  /* ---- form ---- */
+
+  .stat-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px 12px; }
+  .stat-value {
+    font-family: 'IBM Plex Mono', monospace; font-size: 28px; font-weight: 500;
+    line-height: 1.1; font-variant-numeric: tabular-nums;
+  }
+  .stat-name {
+    font-family: 'IBM Plex Mono', monospace; font-size: 10px;
+    letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); margin-top: 4px;
+  }
+  .stat-foot { margin-top: 18px; font-size: 12px; color: var(--muted); }
+  .stat-foot span { color: var(--text); font-family: 'IBM Plex Mono', monospace; }
+  .c-text { color: var(--text); }   .c-ok { color: var(--success); } .c-err { color: var(--error); }
+  .c-info { color: var(--info); }   .c-warn { color: var(--warn); }  .c-muted { color: var(--muted); }
+  .c-accent { color: var(--accent); }
+  .alert-warn {
+    margin-top: 16px; font-size: 12px; color: var(--error);
+    border: 1px solid rgba(248,113,113,0.35); background: rgba(248,113,113,0.07);
+    border-radius: var(--radius); padding: 8px 12px;
+  }
+  .stats-note {
+    font-family: 'IBM Plex Mono', monospace; font-size: 10px; letter-spacing: 0.04em;
+    color: var(--muted); text-align: center; margin-top: 4px;
+  }
+  @media (max-width: 420px) { .stat-value { font-size: 22px; } .card { padding: 18px; } }
+
+</style>
+</head>
+<body>
+<div class="shell">
+  <header>
+    <a href="/" style="display:inline-flex;align-items:center;" title="Home">
+      <svg class="logo-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" width="28" height="28">
+        <rect width="24" height="24" rx="4" fill="#0d0d0f"/>
+        <path stroke="#e5a00d" stroke-width="2" stroke-linecap="round" d="M20 12a8 8 0 1 1-1.6-4.8"/>
+        <polyline stroke="#e5a00d" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="20,4 20,8 16,8"/>
+      </svg>
+    </a>
+    <div class="header-meta">
+      <h1>MEDIA SERVARR SYNC</h1>
+      <nav class="header-nav">
+        <a href="/" class="nav-link">Sync</a>
+        <a href="/stats" class="nav-link active">Stats</a>
+        <a href="/invites" class="nav-link">Invites</a>
+        <a href="/settings" class="nav-link">Settings</a>
+      </nav>
+    </div>
+    <a class="logout" href="/logout">Logout</a>
+  </header>
+  <div id="page-content">
+
+  {% if demo %}
+  <div style="font-family:'IBM Plex Mono',monospace;font-size:11px;letter-spacing:0.04em;color:var(--warn);background:rgba(251,146,60,0.07);border:1px solid rgba(251,146,60,0.3);border-radius:var(--radius);padding:8px 14px;margin-bottom:20px;text-align:center;">
+    ⚠ Demo mode — showing sample data
+  </div>
+  {% endif %}
+
+  {% set s = stats.syncs %}{% set q = stats.queue %}
+  <div class="card">
+    <div class="card-label">Syncs, last <span data-k="retention_days">{{ stats.retention_days }}</span> days</div>
+    <div class="stat-grid">
+      <div class="stat"><div class="stat-value c-text" data-k="syncs.total">{{ s.total }}</div><div class="stat-name">Total</div></div>
+      <div class="stat"><div class="stat-value c-ok" data-k="syncs.ok">{{ s.ok }}</div><div class="stat-name">OK</div></div>
+      <div class="stat"><div class="stat-value c-err" data-k="syncs.failed">{{ s.failed }}</div><div class="stat-name">Failed</div></div>
+      <div class="stat"><div class="stat-value c-info" data-k="syncs.sonarr">{{ s.sonarr }}</div><div class="stat-name">Sonarr</div></div>
+      <div class="stat"><div class="stat-value c-warn" data-k="syncs.radarr">{{ s.radarr }}</div><div class="stat-name">Radarr</div></div>
+      <div class="stat"><div class="stat-value c-muted" data-k="syncs.manual">{{ s.manual }}</div><div class="stat-name">Manual</div></div>
+    </div>
+    <div class="stat-foot">Average sync: <span data-k="syncs.avg_duration_s" data-fmt="seconds">{{ '%.1fs' | format(s.avg_duration_s) if s.avg_duration_s < 10 else (s.avg_duration_s | int) ~ 's' }}</span></div>
+  </div>
+
+  <div class="card">
+    <div class="card-label">Queue</div>
+    <div class="stat-grid">
+      <div class="stat"><div class="stat-value c-accent" data-k="queue.depth">{{ q.depth }}</div><div class="stat-name">Queued</div></div>
+      <div class="stat"><div class="stat-value c-text" data-k="queue.in_flight">{{ q.in_flight }}</div><div class="stat-name">In flight</div></div>
+      <div class="stat"><div class="stat-value c-muted" data-k="queue.deferred">{{ q.deferred }}</div><div class="stat-name">Deferred</div></div>
+    </div>
+    <div class="alert-warn" id="worker-down"{% if stats.worker.alive %} hidden{% endif %}>The sync worker isn't running. Restart the container.</div>
+  </div>
+
+  <div class="stats-note" id="stats-note">{% if demo %}Demo data{% else %}Updates every 5 seconds{% endif %}</div>
+
+  </div>{# /page-content #}
+</div>
+
+<script>/* PJAX: intercept nav-link clicks, swap #page-content, re-run page-init */
+(function() {
+  function pjaxLoad(url) {
+    if (typeof window.__pjaxCleanup === 'function') {
+      try { window.__pjaxCleanup(); } catch(e) {}
+      window.__pjaxCleanup = null;
+    }
+    fetch(url)
+      .then(function(r) { if (!r.ok) throw r; return r.text(); })
+      .then(function(html) {
+        var doc = new DOMParser().parseFromString(html, 'text/html');
+        var newPath = new URL(url, location.origin).pathname;
+        var onSync = newPath === '/';
+        /* hide sync-only chrome BEFORE the CSS swap to prevent layout flash */
+        var btt = document.getElementById('back-to-top');
+        var leg = document.querySelector('.legend');
+        var pub = document.getElementById('plex-update-box');
+        var pui = document.getElementById('plex-update-inline');
+        if (!onSync) {
+          if (btt) { btt.classList.remove('visible'); btt.style.display = 'none'; }
+          if (leg) leg.style.display = 'none';
+          if (pub) pub.style.display = 'none';
+          if (pui) pui.style.display = 'none';
+        }
+        var nc = doc.getElementById('page-content');
+        var cc = document.getElementById('page-content');
+        if (nc && cc) cc.innerHTML = nc.innerHTML;
+        var ns = doc.getElementById('page-style');
+        var cs = document.getElementById('page-style');
+        if (ns && cs) cs.textContent = ns.textContent;
+        document.querySelectorAll('a.nav-link').forEach(function(a) {
+          a.classList.toggle('active', new URL(a.href, location.origin).pathname === newPath);
+        });
+        document.title = doc.title || document.title;
+        history.pushState({pjax: url}, '', url);
+        window.scrollTo(0, 0);
+        /* restore sync-only chrome when returning to the Sync tab */
+        if (onSync) {
+          if (!btt) {
+            var nb = doc.getElementById('back-to-top');
+            if (nb) document.body.insertBefore(nb.cloneNode(true), document.body.firstChild);
+          } else { btt.style.display = ''; }
+          if (!leg) {
+            var nl = doc.querySelector('.legend');
+            if (nl) document.body.insertBefore(nl.cloneNode(true), document.body.firstChild);
+          } else { leg.style.display = ''; }
+        }
+        var init = doc.getElementById('page-init');
+        if (init) {
+          var s = document.createElement('script');
+          s.textContent = init.textContent;
+          document.body.appendChild(s);
+          document.body.removeChild(s);
+        }
+      })
+      .catch(function() { location.href = url; });
+  }
+  document.addEventListener('click', function(e) {
+    var a = e.target.closest('a.nav-link');
+    if (!a || !a.href) return;
+    if (new URL(a.href, location.origin).origin !== location.origin) return;
+    e.preventDefault();
+    pjaxLoad(a.href);
+  });
+  window.addEventListener('popstate', function(e) {
+    if (e.state && e.state.pjax) pjaxLoad(e.state.pjax);
+  });
+  history.replaceState({pjax: location.href}, '');
+})();
+</script>
+<script id="page-init">
+(function() {
+  var demo = {{ 'true' if demo else 'false' }};
+  window.__pjaxCleanup = null;
+  if (demo || !document.getElementById('stats-note')) return;
+
+  function fmtSeconds(s) { return s < 10 ? s.toFixed(1) + 's' : Math.floor(s) + 's'; }
+  function pick(obj, path) {
+    return path.split('.').reduce(function(o, k) { return o == null ? o : o[k]; }, obj);
+  }
+  function render(d) {
+    document.querySelectorAll('#page-content [data-k]').forEach(function(el) {
+      var v = pick(d, el.getAttribute('data-k'));
+      if (v === undefined || v === null) return;
+      el.textContent = el.getAttribute('data-fmt') === 'seconds' ? fmtSeconds(Number(v)) : v;
+    });
+    var w = document.getElementById('worker-down');
+    if (w) w.hidden = !(d.worker && d.worker.alive === false);
+    var n = document.getElementById('stats-note');
+    if (n) { n.textContent = 'Updates every 5 seconds'; n.classList.remove('c-err'); }
+  }
+  function tick() {
+    if (document.hidden) return;
+    fetch('/api/stats', {cache: 'no-store'})
+      .then(function(r) { if (!r.ok) throw r; return r.json(); })
+      .then(render)
+      .catch(function() {
+        var n = document.getElementById('stats-note');
+        if (n) { n.textContent = "Couldn't reach the server, retrying"; n.classList.add('c-err'); }
+      });
+  }
+  function onVisible() { if (!document.hidden) tick(); }
+  var timer = setInterval(tick, 5000);
+  document.addEventListener('visibilitychange', onVisible);
+  window.__pjaxCleanup = function() {
+    clearInterval(timer);
+    document.removeEventListener('visibilitychange', onVisible);
+  };
+})();
+</script>
+<script>
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js');
+  }
+</script>
+</body>
+</html>
