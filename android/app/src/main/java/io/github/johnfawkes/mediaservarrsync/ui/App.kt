@@ -206,7 +206,7 @@ private fun SignedInApp(container: AppContainer, session: Session, openFailed: B
             composable(Tab.Server.route) {
                 val s by server.state.collectAsStateWithLifecycle()
                 PollWhileVisible(server, 5_000) { server.refresh() }
-                ServerContent(s)
+                ServerContent(s, onRefresh = server::pullRefresh)
             }
             composable(Tab.Scan.route) {
                 val s by scan.state.collectAsStateWithLifecycle()

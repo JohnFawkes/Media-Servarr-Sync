@@ -395,7 +395,7 @@ SECTION_MAPPING={ "/mnt/media/tv": "1", "/mnt/media/movies": "2" }
 - **History** — every sync with its episodes and quality tags, searchable, filterable to failures, with **↻ Retry** on failed entries
 - **Failure alerts** — optional notifications when a sync fails, each with a **Retry** button. The app checks about every 15 minutes (Android's shortest interval for background work), and battery saving can delay a check
 - **Now Playing** — active Plex streams with artwork, progress and transcode details
-- **Server** — Plex CPU and RAM, bandwidth and sync totals
+- **Server** — Plex CPU and RAM, bandwidth and sync totals, updated every 5 seconds or straight away when you pull down
 - **Scan** — queue a scan of one folder, using the path as Sonarr or Radarr sees it, or a full scan of a library
 - **Invites** — create an invite link with the same choices as the dashboard (libraries, downloads, Live TV, Plex Home, how long access lasts, when the link expires, how many people can use it), then share or copy it. Revoke a link, or remove someone who joined. If the links would only work on your own network, the tab says so: set `PUBLIC_URL`
 
