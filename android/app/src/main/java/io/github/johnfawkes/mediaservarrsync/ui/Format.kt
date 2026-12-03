@@ -48,6 +48,9 @@ object Format {
         else -> String.format(Locale.US, "%.2f GB/s", b / 1_073_741_824.0)
     }
 
+    /** A file size: "2.1 MB". */
+    fun bytes(b: Long): String = bytesPerSecond(b).removeSuffix("/s")
+
     fun duration(ms: Long): String {
         val s = ms / 1000
         val h = s / 3600; val m = (s % 3600) / 60; val sec = s % 60

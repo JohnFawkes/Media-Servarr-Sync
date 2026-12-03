@@ -71,6 +71,12 @@ import io.github.johnfawkes.mediaservarrsync.ui.server.ServerContent
 import io.github.johnfawkes.mediaservarrsync.ui.server.ServerViewModel
 import io.github.johnfawkes.mediaservarrsync.ui.settings.SettingsContent
 import io.github.johnfawkes.mediaservarrsync.ui.settings.SettingsState
+import io.github.johnfawkes.mediaservarrsync.ui.settings.UpdateActions
+import io.github.johnfawkes.mediaservarrsync.update.InstalledApp
+import io.github.johnfawkes.mediaservarrsync.update.SystemApkDownloads
+import io.github.johnfawkes.mediaservarrsync.update.UpdateChannel
+import io.github.johnfawkes.mediaservarrsync.update.UpdateChecker
+import io.github.johnfawkes.mediaservarrsync.update.UpdateViewModel
 import io.github.johnfawkes.mediaservarrsync.work.Alerts
 import kotlinx.coroutines.launch
 
@@ -133,6 +139,10 @@ private fun SignedInApp(container: AppContainer, session: Session, openFailed: B
             override suspend fun revokeInvite(token: String) = repo.revokeInvite(token)
             override suspend fun revokeGrant(id: Long) = repo.revokeGrant(id)
         })
+    }
+    val updates = viewModel(key = "updates") {
+        val installed = InstalledApp(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE.toLong(), UpdateChannel.forBuildType(BuildConfig.BUILD_TYPE))
+        UpdateViewModel(installed, UpdateChecker(installed)::check, SystemApkDownloads(context.applicationContext))
     }
     val clipboard = LocalClipboard.current
 
@@ -241,6 +251,7 @@ private fun SignedInApp(container: AppContainer, session: Session, openFailed: B
             }
             composable("settings") {
                 val alerts by container.sessions.alerts.collectAsStateWithLifecycle(null)
+                val update by updates.state.collectAsStateWithLifecycle()
                 val notifPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
                 SettingsContent(
                     state = SettingsState(
@@ -257,6 +268,14 @@ private fun SignedInApp(container: AppContainer, session: Session, openFailed: B
                         context.startActivity(Intent(Intent.ACTION_VIEW, session.serverUrl.toUri()))
                     },
                     onSignOut = { scope.launch { repo.signOut() } },
+                    update = update,
+                    updateActions = UpdateActions(
+                        onCheck = updates::check,
+                        onDownload = updates::download,
+                        onCancel = updates::cancel,
+                        onInstall = updates::install,
+                        onOpenLink = { url -> context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) },
+                    ),
                 )
             }
         }

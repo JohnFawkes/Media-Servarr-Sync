@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- **Update the Android app from inside it** — **Settings → App updates → Check for updates** looks for a newer version on GitHub. **Download and install** downloads it, with progress in the app and the notification shade, then opens Android's installer; the first time, Android asks you to let the app install apps. If the download fails, **Download in browser** gets the same file. The released app follows releases that have an APK attached, and **Servarr Sync Dev** follows the newest android-dev test build.
+
+---
+
 ## [v0.31.1] - 2026-12-03
 
 ### Changed
