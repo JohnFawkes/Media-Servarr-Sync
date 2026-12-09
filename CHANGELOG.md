@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed
+- Fix(deps): update android dependencies to v3.7.0
 - Update dependency apprise to v2.4.0
 
 ---
