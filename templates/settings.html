@@ -266,6 +266,9 @@
           {% if f.env_name == 'NOTIFY_MENTION' %}
           <span class="hint-text">Who to tag. <code>@everyone</code>, <code>@here</code>, <code>user:&lt;id&gt;</code> or <code>role:&lt;id&gt;</code>, separated by spaces or commas — rendered in each service's own syntax. Already-formatted mentions (<code>&lt;@123&gt;</code>) are passed through untouched.</span>
           {% endif %}
+          {% if f.env_name == 'AUTO_RETRY' %}
+          <span class="hint-text">Scans a failed sync again on its own, <em>Retry After</em> it failed (at least <code>1m</code>; <code>15m</code>, <code>2h</code> or seconds), up to <em>Attempts per Failure</em> times (1–10). Each attempt waits again. The history shows when the next one is due, and <em>↻ Retry</em> still works straight away. Failures from more than a day before their retry was due are left alone.</span>
+          {% endif %}
           {% if f.env_name == 'NOTIFY_URLS' %}
           <span class="hint-text">One target per line (or comma-separated). Any <a href="https://github.com/caronc/apprise/wiki" target="_blank" rel="noopener">Apprise</a> URL works — <code>discord://</code>, <code>tgram://</code>, <code>mailto://</code>, <code>ntfy://</code>, <code>gotify://</code> and 100+ more — as do raw Discord/Slack/ntfy webhook URLs. Any other <code>http(s)://</code> URL receives a plain JSON POST. Use <em>Save &amp; Send Test</em> below to check them.</span>
           {% endif %}

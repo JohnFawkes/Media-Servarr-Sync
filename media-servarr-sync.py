@@ -328,6 +328,15 @@ NOTIFY_MENTION_ON_CHOICES = ("error", "all")
 # mention and repeats the mention inside the embed; direct delivery doesn't.
 NOTIFIARR_DELIVERY_CHOICES = ("apprise", "direct")
 
+# Auto retry bounds. A retry within seconds of a failure usually fails the same
+# way, and a cap stops a broken folder being rescanned all day.
+AUTO_RETRY_MIN_DELAY = 60
+AUTO_RETRY_MAX_ATTEMPTS = 10
+# A failure is retried automatically only within this long after its retry was
+# due, so switching the feature on doesn't rescan last week's failures and a
+# long outage doesn't release a flood of retries.
+AUTO_RETRY_WINDOW = 86400
+
 # When the session cookie carries the Secure attribute. See _SessionInterface.
 SESSION_COOKIE_SECURE_CHOICES = ("auto", "always", "off")
 _SESSION_COOKIE_SECURE_ALIASES = {"true": "always", "1": "always", "yes": "always", "on": "always",
@@ -389,7 +398,8 @@ def load_config():
         RCLONE_RC_USER, RCLONE_RC_PASS, RCLONE_MOUNT_ROOT, PLEX_IDENTIFIER, \
         PATH_REPLACEMENTS, RCLONE_PATH_REPLACEMENTS, SECTION_MAPPING, \
         NOTIFY_URLS, NOTIFY_ON, NOTIFY_MENTION, NOTIFY_MENTION_ON, SESSION_COOKIE_SECURE, \
-        NOTIFIARR_DELIVERY, NOTIFIARR_MENTION_EMOJI, PUBLIC_URL
+        NOTIFIARR_DELIVERY, NOTIFIARR_MENTION_EMOJI, PUBLIC_URL, \
+        AUTO_RETRY, AUTO_RETRY_DELAY, AUTO_RETRY_ATTEMPTS
 
     PLEX_URL        = _cfg_raw("PLEX_URL", "http://127.0.0.1:32400").rstrip('/')
     PLEX_TOKEN      = _cfg_raw("PLEX_TOKEN", "")
@@ -398,6 +408,12 @@ def load_config():
     MINIMUM_AGE     = parse_duration(_cfg_raw("MINIMUM_AGE", "0"))
     HISTORY_DAYS    = safe_int(_cfg_raw("HISTORY_DAYS", "7"), 7, minimum=1)
     SYNC_COOLDOWN   = parse_duration(_cfg_raw("SYNC_COOLDOWN", "5m"))
+    # Retry a failed sync on its own, AUTO_RETRY_DELAY after it failed, up to
+    # AUTO_RETRY_ATTEMPTS times per failure. Off unless switched on.
+    AUTO_RETRY          = _cfg_raw("AUTO_RETRY", "false").strip().lower() in ("1", "true", "yes")
+    AUTO_RETRY_DELAY    = max(parse_duration(_cfg_raw("AUTO_RETRY_DELAY", "15m")) or 900, AUTO_RETRY_MIN_DELAY)
+    AUTO_RETRY_ATTEMPTS = safe_int(_cfg_raw("AUTO_RETRY_ATTEMPTS", "3"), 3, minimum=1)
+    AUTO_RETRY_ATTEMPTS = min(AUTO_RETRY_ATTEMPTS, AUTO_RETRY_MAX_ATTEMPTS)
     MANUAL_USER     = _cfg_raw("MANUAL_USER", "admin")
     # settings.db used to keep the admin password in plaintext. Hash it in
     # place the first time it's seen. A password set in the environment is
@@ -660,6 +676,7 @@ class SyncTask:
     custom_formats: str = ""   # JSON-encoded list of format name strings
     quality_profile: str = ""  # e.g. "HD-1080p" from Sonarr/Radarr quality profiles
     retry_of: int = 0          # history id of the failed sync this retries, else 0
+    auto_retry: bool = False   # queued by the auto-retry scheduler rather than a click
     queued_at: float = field(default_factory=time.monotonic)
 
     def __eq__(self, other):
@@ -712,6 +729,9 @@ class SyncHistory:
                 conn.execute("ALTER TABLE sync_history ADD COLUMN raw_path TEXT DEFAULT ''")
             if 'retry_of' not in existing:
                 conn.execute("ALTER TABLE sync_history ADD COLUMN retry_of INTEGER DEFAULT 0")
+            # 1 for a retry the auto-retry scheduler queued; counts its attempts.
+            if 'auto_retry' not in existing:
+                conn.execute("ALTER TABLE sync_history ADD COLUMN auto_retry INTEGER DEFAULT 0")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_retry_of ON sync_history(retry_of)")
             conn.commit()
 
@@ -728,8 +748,8 @@ class SyncHistory:
                 conn.execute("""
                     INSERT INTO sync_history
                         (ts, label, path, status, error, duration_s, created_at, episode, quality,
-                         custom_formats, quality_profile, raw_path, retry_of)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         custom_formats, quality_profile, raw_path, retry_of, auto_retry)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     entry['ts'],
                     entry['label'],
@@ -744,6 +764,7 @@ class SyncHistory:
                     entry.get('quality_profile', ''),
                     entry.get('raw_path', ''),
                     entry.get('retry_of', 0) or 0,
+                    1 if entry.get('auto_retry') else 0,
                 ))
                 # Prune old entries
                 conn.execute("DELETE FROM sync_history WHERE created_at < ?", (cutoff,))
@@ -781,7 +802,7 @@ class SyncHistory:
                 # v0.29.0, which pointed at whichever entry was clicked.
                 query = (
                     "SELECT id, ts, label, path, status, error, duration_s, episode, quality,"
-                    " custom_formats, quality_profile, raw_path, retry_of,"
+                    " custom_formats, quality_profile, raw_path, retry_of, auto_retry,"
                     " (SELECT r.status FROM sync_history r"
                     "  WHERE (r.retry_of = sync_history.id"
                     "         OR (sync_history.retry_of > 0 AND r.retry_of = sync_history.retry_of))"
@@ -802,13 +823,39 @@ class SyncHistory:
                 conn.row_factory = sqlite3.Row
                 row = conn.execute(
                     "SELECT id, ts, label, path, status, error, episode, quality,"
-                    " custom_formats, quality_profile, raw_path, retry_of,"
+                    " custom_formats, quality_profile, raw_path, retry_of, auto_retry,"
                     " (SELECT r.status FROM sync_history r"
                     "  WHERE (r.retry_of = sync_history.id"
                     "         OR (sync_history.retry_of > 0 AND r.retry_of = sync_history.retry_of))"
                     "    AND r.id > sync_history.id ORDER BY r.id DESC LIMIT 1) AS retry_status"
                     " FROM sync_history WHERE id = ?", (entry_id,)).fetchone()
                 return dict(row) if row else None
+
+    def auto_retry_pending(self, delay_s: int, max_attempts: int, now: float = None) -> dict:
+        """Failures the auto-retry scheduler will retry: {row id: (due_at, attempt)}.
+
+        A row qualifies when it's the latest entry of its retry chain and failed,
+        no later sync of the same folder succeeded, the chain has had fewer than
+        `max_attempts` automatic retries, and its retry fell due within the last
+        AUTO_RETRY_WINDOW. due_at is a Unix time (created_at + delay_s), so a row
+        that isn't due yet is included for the history to show. attempt is the
+        number this retry would be, from 1.
+        """
+        now = time.time() if now is None else now
+        with self._lock:
+            with sqlite3.connect(self._db_path) as conn:
+                rows = conn.execute(
+                    "SELECT h.id, h.created_at,"
+                    " (SELECT COUNT(*) FROM sync_history a"
+                    "   WHERE a.retry_of = COALESCE(NULLIF(h.retry_of, 0), h.id) AND a.auto_retry = 1)"
+                    " FROM sync_history h"
+                    " WHERE h.status = 'error' AND h.created_at >= ?"
+                    "   AND NOT EXISTS (SELECT 1 FROM sync_history r WHERE r.id > h.id"
+                    "       AND (r.retry_of = COALESCE(NULLIF(h.retry_of, 0), h.id) OR r.retry_of = h.id))"
+                    "   AND NOT EXISTS (SELECT 1 FROM sync_history s WHERE s.id > h.id"
+                    "       AND s.path = h.path AND s.status = 'ok')",
+                    (now - delay_s - AUTO_RETRY_WINDOW,)).fetchall()
+        return {rid: (created + delay_s, used + 1) for rid, created, used in rows if used < max_attempts}
 
     def count(self, search: str = "", status_filter: str = "",
               quality_filter: str = "", profile_filter: str = "", after_id: int = 0) -> int:
@@ -1790,6 +1837,7 @@ def sync_worker():
                 "quality_profile": task.quality_profile,
                 "raw_path": task.raw_path,
                 "retry_of": task.retry_of,
+                "auto_retry": task.auto_retry,
             }
             history.add(entry)
             notify_sync_result(entry)
@@ -1821,6 +1869,67 @@ def custom_format_refresh_scheduler() -> None:
         _sleep_interruptible(3600)
 
     log.info("Custom format scheduler stopped")
+
+
+# Failed rows the auto-retry scheduler tried and couldn't queue (no section
+# mapping any more, or rclone without the original path). Checked again only
+# after a restart, so they aren't re-attempted and logged every 30 seconds.
+_auto_retry_given_up: set = set()
+
+
+def _auto_retry_pending() -> dict:
+    """{row id: (due_at, attempt)} when auto retry is on, else {}."""
+    if not AUTO_RETRY:
+        return {}
+    return history.auto_retry_pending(AUTO_RETRY_DELAY, AUTO_RETRY_ATTEMPTS)
+
+
+def auto_retry_pass(now: float = None) -> int:
+    """Queue every failed sync whose automatic retry is due. Returns how many were queued.
+
+    The history decides what's due (see SyncHistory.auto_retry_pending), so
+    nothing is lost on a restart. A failure whose folder is already queued, or
+    whose retry is running, is left for a later pass.
+    """
+    if not AUTO_RETRY:
+        return 0
+    now = time.time() if now is None else now
+    pending = history.auto_retry_pending(AUTO_RETRY_DELAY, AUTO_RETRY_ATTEMPTS, now)
+    with _in_flight_lock:
+        retrying = {t.retry_of for t in _in_flight.values() if t.retry_of}
+        busy = set(_in_flight)
+    queued = 0
+    for row_id, (due_at, attempt) in sorted(pending.items()):
+        if due_at > now or row_id in _auto_retry_given_up:
+            continue
+        entry = history.get(row_id)
+        if not entry:
+            continue
+        if (entry.get("retry_of") or row_id) in retrying or entry["path"] in busy:
+            continue
+        status, message, _ = _queue_retry(entry, auto=True)
+        if status == "queued":
+            queued += 1
+            log.info("[%s] [AUTO-RETRY] Attempt %d of %d for failed sync #%d",
+                     entry["label"], attempt, AUTO_RETRY_ATTEMPTS, row_id)
+        elif status != "deduplicated":
+            _auto_retry_given_up.add(row_id)
+            log.warning("[%s] [AUTO-RETRY] Not retrying failed sync #%d: %s",
+                        entry["label"], row_id, message)
+    return queued
+
+
+def auto_retry_scheduler() -> None:
+    """Background thread: every 30 seconds, queue the failed syncs that are due a retry."""
+    log.info("Auto-retry scheduler started")
+    _sleep_interruptible(30)
+    while _worker_alive.is_set():
+        try:
+            auto_retry_pass()
+        except Exception as exc:
+            log.error("[AUTO-RETRY] Check failed: %s", exc)
+        _sleep_interruptible(30)
+    log.info("Auto-retry scheduler stopped")
 
 
 def invite_expiry_scheduler() -> None:
@@ -2127,7 +2236,7 @@ def _flush_cooldown_pending(mapped_folder: str):
 
 def enqueue_sync(raw_path: str, label: str, episode: str = "",
                  quality: str = "", custom_formats: str = "", quality_profile: str = "",
-                 retry_of: int = 0, premapped: bool = False):
+                 retry_of: int = 0, premapped: bool = False, auto_retry: bool = False):
     """Validate, map, and enqueue a sync task. Returns (response_dict, http_status).
 
     retry_of: history id of a failed sync being retried from the UI. A retry is
@@ -2135,6 +2244,7 @@ def enqueue_sync(raw_path: str, label: str, episode: str = "",
     and WEBHOOK_DELAY that exist to absorb Sonarr/Radarr's webhook bursts.
     premapped: raw_path is a history row's already-mapped folder (a row from
     before raw paths were recorded); used as-is, never mapped a second time.
+    auto_retry: queued by auto_retry_scheduler(), recorded so its attempts count.
     """
     if not raw_path:
         return {"status": "skipped", "reason": "empty path"}, 200
@@ -2173,6 +2283,7 @@ def enqueue_sync(raw_path: str, label: str, episode: str = "",
         custom_formats=custom_formats,
         quality_profile=quality_profile,
         retry_of=retry_of,
+        auto_retry=auto_retry and bool(retry_of),
     )
     if retry_of:
         task.queued_at = time.monotonic() - WEBHOOK_DELAY
@@ -2866,8 +2977,10 @@ def manual_webhook():
 
     with _in_flight_lock:
         retrying = {t.retry_of for t in _in_flight.values() if t.retry_of}
+    auto_pending = {} if session.get('demo') else _auto_retry_pending()
     for item in recent:
         item['retrying'] = (item.get('retry_of') or item.get('id')) in retrying
+        item['auto_retry_label'] = _auto_retry_label(auto_pending.get(item.get('id')))
         display, ep_list, ep_rich = _parse_episode_field(item.get('episode', ''))
         item['episode_display'] = display
         item['episode_list'] = ep_list
@@ -2932,32 +3045,53 @@ def api_retry_sync(entry_id):
         # The button is gone once a retry is recorded; a stale page can still send it.
         return jsonify({"status": "error",
                         "message": "Already retried — the result is further up the history"}), 409
+    status, message, code = _queue_retry(entry)
+    return jsonify({"status": status, "message": message}), code
+
+
+def _auto_retry_label(pending) -> str:
+    """'auto-retry at 14:05 (1/3)' for a row the scheduler will retry, else ''."""
+    if not pending:
+        return ""
+    due_at, attempt = pending
+    due = datetime.fromtimestamp(due_at, LOCAL_TZ)
+    when = (f"at {due.strftime('%H:%M')}" if due.date() == now_local().date()
+            else f"on {due.strftime('%b %d %H:%M')}")
+    if due_at <= time.time():
+        when = "due now"
+    return f"auto-retry {when} ({attempt}/{AUTO_RETRY_ATTEMPTS})"
+
+
+def _queue_retry(entry: dict, auto: bool = False) -> tuple:
+    """Queue a failed history row again; the Retry button and auto_retry_scheduler().
+
+    Returns (status, message, http_status). status is 'queued' when a scan was
+    queued and 'deduplicated' when the folder already was.
+    """
     # Retries of a retry point at the original failure, so it shows the outcome.
-    root = entry.get("retry_of") or entry_id
+    root = entry.get("retry_of") or entry["id"]
 
     raw_path = entry.get("raw_path") or ""
     if not raw_path and USE_RCLONE:
         # Older rows only kept the mapped folder, and the rclone path can only
         # be derived from the original one.
-        return jsonify({"status": "error",
-                        "message": "This failure was recorded before retries were possible, and rclone "
-                                   "needs its original path — queue it from Trigger path scan instead"}), 409
+        return ("error", "This failure was recorded before retries were possible, and rclone "
+                         "needs its original path — queue it from Trigger path scan instead", 409)
 
     result, _ = enqueue_sync(raw_path or entry["path"], entry["label"],
                              episode=entry.get("episode") or "",
                              quality=entry.get("quality") or "",
                              custom_formats=entry.get("custom_formats") or "",
                              quality_profile=entry.get("quality_profile") or "",
-                             retry_of=root, premapped=not raw_path)
+                             retry_of=root, premapped=not raw_path, auto_retry=auto)
     status = result.get("status")
     if status == "queued":
-        log.info("[%s] [RETRY] Queued retry of failed sync #%d: %s",
-                 entry["label"], entry_id, entry["path"])
-        return jsonify({"status": status, "message": "Retry queued"}), 200
+        log.info("[%s] [%s] Queued retry of failed sync #%d: %s", entry["label"],
+                 "AUTO-RETRY" if auto else "RETRY", entry["id"], entry["path"])
+        return status, "Retry queued", 200
     if status == "deduplicated":
-        return jsonify({"status": status, "message": "This folder is already queued"}), 200
-    return jsonify({"status": status or "error",
-                    "message": f"Can't retry: {result.get('reason', 'unknown error')}"}), 409
+        return status, "This folder is already queued", 200
+    return status or "error", f"Can't retry: {result.get('reason', 'unknown error')}", 409
 
 
 @app.route('/api/server-stats', methods=['GET'])
@@ -3454,6 +3588,10 @@ SETTINGS_SPEC = [
     ("SYNC_COOLDOWN", "SYNC_COOLDOWN", "Sync Cooldown", "duration", "Timing", "5m"),
     ("HISTORY_DAYS", "HISTORY_DAYS", "History Retention (days)", "int", "Timing", "7"),
 
+    ("AUTO_RETRY", "AUTO_RETRY", "Retry Failed Syncs Automatically", "bool", "Auto Retry", ""),
+    ("AUTO_RETRY_DELAY", "AUTO_RETRY_DELAY", "Retry After", "duration", "Auto Retry", "15m"),
+    ("AUTO_RETRY_ATTEMPTS", "AUTO_RETRY_ATTEMPTS", "Attempts per Failure", "int", "Auto Retry", "3"),
+
     ("PATH_REPLACEMENTS", "PATH_REPLACEMENTS", "Path Replacements", "json", "Path Mappings",
      '{ "/data/tv": "/mnt/media/tv" }'),
     ("RCLONE_PATH_REPLACEMENTS", "RCLONE_PATH_REPLACEMENTS", "Rclone Path Replacements", "json", "Path Mappings",
@@ -3571,6 +3709,16 @@ def _validate_setting(env_name: str, kind: str, label: str, raw: str) -> tuple:
         if u.scheme not in ("http", "https") or not u.netloc or u.query or u.fragment or u.params:
             return "", f"{label} must be a web address like https://sync.example.com"
         return raw.rstrip("/"), None
+
+    if env_name == "AUTO_RETRY_ATTEMPTS" and raw:
+        if not raw.isdigit() or not 1 <= int(raw) <= AUTO_RETRY_MAX_ATTEMPTS:
+            return "", f"{label} must be a whole number from 1 to {AUTO_RETRY_MAX_ATTEMPTS}"
+        return raw, None
+
+    if env_name == "AUTO_RETRY_DELAY" and raw:
+        if parse_duration(raw) < AUTO_RETRY_MIN_DELAY:
+            return "", f"{label} must be at least 1m, written like 15m, 2h or 900"
+        return raw, None
 
     if kind == "int" and raw:
         try:
@@ -4400,7 +4548,7 @@ def v1_logout():
     return jsonify({"status": "ok"})
 
 
-def _history_item_json(item: dict, retrying: set) -> dict:
+def _history_item_json(item: dict, retrying: set, auto_pending: dict = None) -> dict:
     display, ep_list, rich = _parse_episode_field(item.get("episode", ""))
     if rich:
         episodes = [{"file": e.get("f", ""), "quality": e.get("q", ""), "formats": e.get("cf") or []}
@@ -4426,6 +4574,9 @@ def _history_item_json(item: dict, retrying: set) -> dict:
         "retry_of": item.get("retry_of") or 0,
         "retry_status": item.get("retry_status"),
         "retrying": root in retrying,
+        "auto_retry": bool(item.get("auto_retry")),
+        # When the auto-retry scheduler will retry this failure, or null.
+        "auto_retry_at": _iso(auto_pending[item["id"]][0]) if auto_pending and item["id"] in auto_pending else None,
     }
 
 
@@ -4445,7 +4596,8 @@ def v1_history():
     total = history.count(**filters)
     with _in_flight_lock:
         retrying = {t.retry_of for t in _in_flight.values() if t.retry_of}
-    return jsonify({"items": [_history_item_json(r, retrying) for r in rows],
+    auto_pending = _auto_retry_pending()
+    return jsonify({"items": [_history_item_json(r, retrying, auto_pending) for r in rows],
                     "page": page, "per_page": per_page, "total": total,
                     "total_pages": (total + per_page - 1) // per_page,
                     "retention_days": HISTORY_DAYS})
@@ -4646,6 +4798,8 @@ if __name__ == '__main__':
     log.info("Rclone integration: %s", "ENABLED" if USE_RCLONE else "DISABLED (set USE_RCLONE=true to enable)")
     log.info("Sonarr API: %s", SONARR_URL if SONARR_URL and SONARR_API_KEY else "NOT CONFIGURED (set SONARR_URL + SONARR_API_KEY for quality-profile badges)")
     log.info("Radarr API: %s", RADARR_URL if RADARR_URL and RADARR_API_KEY else "NOT CONFIGURED (set RADARR_URL + RADARR_API_KEY for quality-profile badges)")
+    log.info("Auto retry: %s", f"on, {AUTO_RETRY_DELAY}s after a failure, up to {AUTO_RETRY_ATTEMPTS} times"
+             if AUTO_RETRY else "off (set AUTO_RETRY=true to retry failed syncs automatically)")
     _log_env()
 
     worker_thread = threading.Thread(target=sync_worker, daemon=True, name="sync-worker")
@@ -4656,6 +4810,9 @@ if __name__ == '__main__':
 
     invite_thread = threading.Thread(target=invite_expiry_scheduler, daemon=True, name="invite-expiry")
     invite_thread.start()
+
+    auto_retry_thread = threading.Thread(target=auto_retry_scheduler, daemon=True, name="auto-retry")
+    auto_retry_thread.start()
 
     log.info("Webhook receiver active on port %d", PORT)
     # By default waitress deletes every X-Forwarded-* header it doesn't trust,
