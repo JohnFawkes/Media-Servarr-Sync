@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [v0.33.0] - 2026-12-13
 
 ### Added
 - **Auto retry for failed syncs** — switch it on with `AUTO_RETRY=true` or under *Settings → Auto Retry*. A failed sync is scanned again on its own `AUTO_RETRY_DELAY` after it failed (`15m` by default, at least `1m`), up to `AUTO_RETRY_ATTEMPTS` times (`3`, at most 10), each waiting the same delay. The failed entry shows when the next try is due, e.g. `↻ auto-retry at 14:05 (1/3)`, **↻ Retry** still works straight away, and automatic retries are marked `auto-retry` in the history. It stops once a later sync of the same folder succeeds, and doesn't rescan failures from more than a day before their retry was due. The app's history API reports `auto_retry` and `auto_retry_at`.
