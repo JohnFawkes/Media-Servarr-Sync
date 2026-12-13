@@ -1111,7 +1111,7 @@
             </div>
             {% endif %}
           {% endif %}
-          <div class="h-label">{{ h.label }}{% if h.retry_of %} &nbsp;·&nbsp; retry{% endif %} &nbsp;·&nbsp; {{ h.duration_s }}s</div>
+          <div class="h-label">{{ h.label }}{% if h.retry_of %} &nbsp;·&nbsp; {{ 'auto-retry' if h.auto_retry else 'retry' }}{% endif %} &nbsp;·&nbsp; {{ h.duration_s }}s</div>
           {% if h.error %}<div class="h-error">{{ h.error }}</div>{% endif %}
         </div>
         <div class="h-meta">
@@ -1125,6 +1125,9 @@
             {% elif h.retry_status %}
             <span class="h-ts retry-state retry-failed" title="The retry failed too — retry it from its own entry further up">✗ retry failed</span>
             {% else %}
+            {% if h.auto_retry_label %}
+            <span class="h-ts retry-state" title="Retried automatically (Settings → Auto Retry). Retry now to skip the wait">↻ {{ h.auto_retry_label }}</span>
+            {% endif %}
             <span class="h-ts"><button type="button" class="retry-btn" data-retry-id="{{ h.id }}"
                     title="Scan this folder again with the same episode details">↻ Retry</button></span>
             {% endif %}
