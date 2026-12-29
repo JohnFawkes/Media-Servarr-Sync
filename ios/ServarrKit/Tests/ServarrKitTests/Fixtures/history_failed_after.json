@@ -1,0 +1,32 @@
+{
+  "items": [
+    {
+      "custom_formats": [],
+      "duration_s": 0,
+      "episode_display": "Dune.2021.2160p.mkv",
+      "episodes": [
+        {
+          "file": "Dune.2021.2160p.mkv",
+          "formats": [],
+          "quality": ""
+        }
+      ],
+      "error": "Plex is not reachable, no scan was performed",
+      "id": 4,
+      "label": "RADARR",
+      "path": "/data/media/movies/Dune (2021)/",
+      "quality": "",
+      "quality_profile": "",
+      "retry_of": 0,
+      "retry_status": null,
+      "retrying": false,
+      "status": "error",
+      "ts": "2026-12-02T10:18:42.097645+00:00"
+    }
+  ],
+  "page": 1,
+  "per_page": 25,
+  "retention_days": 7,
+  "total": 1,
+  "total_pages": 1
+}

@@ -48,10 +48,11 @@ Sonarr / Radarr  →  media-servarr-sync  →  [rclone vfs/forget + vfs/refresh]
 - **Server stats** — live CPU % and RAM % sparkline charts (System vs Plex process) and current LAN/WAN bandwidth, shown directly on the Sync tab. Powered by the Plex `/statistics/resources` and `/statistics/bandwidth` APIs; polled every 30 s with no external CDN. On wide viewports the card pins as a fixed right sidebar
 - **Stats tab** — sync totals for the history window (OK, failed, and per source: Sonarr, Radarr, manual), the average sync time, and the queue (queued, in flight, deferred), updated every 5 seconds; it also warns when the sync worker has stopped
 - **Full library scan** — trigger a full Plex section scan directly from the Sync tab via a library selector dropdown
-- **Invite management** — create time-limited invite links for new Plex users; configure allowed libraries, permissions, max uses, and expiry; track and revoke accepted invites. Set `PUBLIC_URL` so the links work for people outside your network. Also in the Android app
+- **Invite management** — create time-limited invite links for new Plex users; configure allowed libraries, permissions, max uses, and expiry; track and revoke accepted invites. Set `PUBLIC_URL` so the links work for people outside your network. Also in the Android and iPhone apps
 - **Single-page navigation** — tab switching uses PJAX (in-place content swap) with no full page reload
 - **Self-hosted fonts** — IBM Plex Mono and IBM Plex Sans are served from the container; no external CDN requests, works behind strict reverse proxies
 - **Android app** — a native companion app for sync history with Retry, failure notifications, Now Playing, server stats and scans, signed in per device. See [Android app](#android-app)
+- **iPhone app** — the same app for iOS 17 and newer, through TestFlight, with failed syncs sent as push notifications the moment they happen. See [iPhone app](#iphone-app)
 
 ---
 
@@ -131,6 +132,10 @@ All configuration is done via environment variables (or a `.env` file in the pro
 | `NOTIFIARR_DELIVERY` | | `apprise` | How `notifiarr://` targets are sent: `apprise` or `direct`. See [Notifiarr](#notifiarr) |
 | `NOTIFIARR_MENTION_EMOJI` | | — | What goes in front of the tag with `direct` delivery, e.g. `🔔`. Blank for nothing |
 | `PUBLIC_URL` | | — | The address people outside your network use to reach this server, e.g. `https://sync.example.com`. Invite links use it, so a link copied from the app, or from the dashboard opened on a LAN address, still works for the person you send it to. Unset, links use the address the page or app is connected to |
+| `APNS_KEY_ID` | | — | Key ID of the Apple push (APNs) key, for iPhone failure alerts. See [Failure alerts on iPhone](#failure-alerts-on-iphone) |
+| `APNS_TEAM_ID` | | — | Apple Developer Team ID that owns the key |
+| `APNS_AUTH_KEY` | | — | The key itself: the `.p8` file's text, or a path to it in `/data` or `/run/secrets`, such as `/data/AuthKey_ABC123DEFG.p8` |
+| `APNS_TOPIC` | | `io.github.johnfawkes.mediaservarrsync` | Bundle ID of the iPhone app. Change it only for a build under your own bundle ID |
 | `MEDIA_ROOT` | | `/mnt/media` | Host path to your media root, mounted into the container (only needed if `MINIMUM_AGE > 0`) |
 | `CONTAINER_MEDIA` | | `/mnt/media` | Path **inside this container** where `MEDIA_ROOT` is mounted — must match the path Plex uses to see your files |
 
@@ -470,6 +475,66 @@ cd android
 
 ---
 
+## iPhone app
+
+**Servarr Sync** for iPhone (iOS 17 or newer) is the same companion app as on Android:
+
+- **History** — every sync with its episodes and quality tags, searchable, filterable to failures, with **Retry** on failed entries (or swipe left). A failure the server will retry on its own shows when
+- **Failure alerts** — a push notification the moment a sync fails, with a **Retry** button that works from the lock screen. See [Failure alerts on iPhone](#failure-alerts-on-iphone)
+- **Now Playing** — active Plex streams with artwork, progress and transcode details
+- **Server** — Plex CPU and RAM with a short history, bandwidth, sync totals and the queue, updated every 5 seconds or when you pull down
+- **Scan** — queue a scan of one folder, using the path as Sonarr or Radarr sees it, or a full scan of a library
+- **Invites** — create, share, copy and revoke invite links with the dashboard's choices, and remove people who joined
+
+### Install
+
+The app is distributed through [TestFlight](https://testflight.apple.com). Install TestFlight from the App Store, then open the invite you were sent. New versions show up in TestFlight on their own; a build there lasts 90 days.
+
+### Sign in
+
+The same as on Android (see [Sign in](#sign-in)): the dashboard's address as the phone reaches it, then the admin username and password or **Sign in with Plex**. The Plex page opens inside the app, and the app signs you in as soon as you finish there. The first time you connect to a LAN address, iOS asks to let Servarr Sync find devices on your local network: allow it, or LAN addresses won't load. The token is kept in the iPhone's Keychain, and **Settings → Sign out** removes it from the server too. The device appears under the dashboard's **Settings → Connected apps** with the other apps, marked 🔔 Push once it has alerts on.
+
+### Failure alerts on iPhone
+
+iPhones can't check the server in the background the way the Android app does, so the server pushes alerts instead, through Apple's push service (APNs). Turn on **Settings → Notify me when a sync fails** in the app, then **Send test notification** to check it. Every failed sync is pushed to each iPhone that has alerts on, whatever `NOTIFY_ON` says.
+
+The server needs an APNs key for that, set under **Settings → iPhone Push** on the dashboard or with the `APNS_*` variables:
+
+1. In the [Apple Developer account](https://developer.apple.com/account/resources/authkeys/list) that publishes the app, open **Certificates, Identifiers & Profiles → Keys**, add a key with **Apple Push Notifications service (APNs)** enabled, and download the `.p8` file (Apple lets you download it only once).
+2. Enter the key's **Key ID**, your **Team ID** (top right of the developer site), and the `.p8` file's text, or put the file in the data volume (or a Docker secret) and enter its path, e.g. `/data/AuthKey_ABC123DEFG.p8`. Paths outside `/data` and `/run/secrets` are refused.
+
+**Apple only delivers a push sent with a key from the same team that signed the app.** A server can therefore send alerts to a TestFlight build only if it holds that team's key, which in practice means servers run by whoever publishes the build. To send alerts from your own server to a build from someone else's account, publish your own build (below) under your own team and bundle ID, and set `APNS_TOPIC` to that bundle ID. Everything else in the app works with any server.
+
+### Publishing to TestFlight (maintainers)
+
+Every release uploads a build to TestFlight: the **Docker Build & Publish** workflow calls the **iOS** workflow with the new tag, as it does for the Android APK. To send a branch to testers between releases, run the **iOS** workflow by hand with **Upload to TestFlight** ticked; it takes the version of the latest tag and a build number from the time. Without the secrets below the upload is skipped with a notice. One-time setup, which needs a paid [Apple Developer Program](https://developer.apple.com/programs/) membership:
+
+1. In [App Store Connect](https://appstoreconnect.apple.com/apps), add a new iOS app with the bundle ID `io.github.johnfawkes.mediaservarrsync` (register the ID under *Certificates, Identifiers & Profiles → Identifiers* first if it isn't offered, with **Push Notifications** ticked).
+2. Under **Users and Access → Integrations → App Store Connect API**, create a **Team key** with the **Admin** role (CI signs the app with Apple-managed certificates, which needs Admin) and download its `.p8` file.
+3. Add these repository secrets under *Settings → Secrets and variables → Actions*:
+
+| Secret | Value |
+|---|---|
+| `APP_STORE_CONNECT_KEY_ID` | The API key's Key ID |
+| `APP_STORE_CONNECT_ISSUER_ID` | The Issuer ID shown above the list of keys |
+| `APP_STORE_CONNECT_KEY` | The API key's `.p8` file: its text, or its base64 |
+| `APPLE_TEAM_ID` | Your Team ID |
+
+4. In App Store Connect's **TestFlight** tab, add yourself and anyone else on the team as internal testers; they get each build as soon as Apple has processed it. People outside the team need an external group, and Apple reviews the first build sent to one.
+
+The API key is only for uploading. The APNs key for alerts is a different key (see above).
+
+### Building the iPhone app
+
+```bash
+cd ios/ServarrKit && swift test       # models, API client and screen logic; also runs on Linux
+cd ios && brew install xcodegen && xcodegen generate && open ServarrSync.xcodeproj
+```
+
+`ios/project.yml` defines the Xcode project; the generated `.xcodeproj` isn't committed. Running on a phone needs your own team under *Signing & Capabilities*. Pull requests that touch `ios/` run the ServarrKit tests and a simulator build on macOS.
+
+---
+
 ## Endpoints
 
 | Endpoint | Method | Auth | Description |
@@ -485,8 +550,8 @@ cd android
 | `/api/stats` | GET | None | Aggregate sync stats for dashboards |
 | `/api/server-stats` | GET | Session | Plex server CPU, RAM, and bandwidth stats |
 | `/api/history/<id>/retry` | POST | Session + CSRF | Queue a failed sync again (the Sync tab's ↻ Retry button) |
-| `/settings/apps/<id>/revoke` | POST | Session + CSRF | Sign a device out of the Android app (Settings → Connected apps) |
-| `/api/v1/...` | GET / POST | Bearer token | The Android app's API. `/api/v1/info` and the sign-in routes need no token |
+| `/settings/apps/<id>/revoke` | POST | Session + CSRF | Sign a device out of the Android or iPhone app (Settings → Connected apps) |
+| `/api/v1/...` | GET / POST | Bearer token | The Android and iPhone apps' API. `/api/v1/info` and the sign-in routes need no token |
 
 ### Health response example
 

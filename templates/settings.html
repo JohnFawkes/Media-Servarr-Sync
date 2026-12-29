@@ -269,6 +269,9 @@
           {% if f.env_name == 'AUTO_RETRY' %}
           <span class="hint-text">Scans a failed sync again on its own, <em>Retry After</em> it failed (at least <code>1m</code>; <code>15m</code>, <code>2h</code> or seconds), up to <em>Attempts per Failure</em> times (1–10). Each attempt waits again. The history shows when the next one is due, and <em>↻ Retry</em> still works straight away. Failures from more than a day before their retry was due are left alone.</span>
           {% endif %}
+          {% if f.env_name == 'APNS_KEY_ID' %}
+          <span class="hint-text">Sends failed syncs to the iPhone app as push notifications. Use an APNs key from the Apple Developer account that signs the app (<em>Certificates, Identifiers &amp; Profiles → Keys</em>, with Apple Push Notifications enabled): its Key ID, your Team ID, and the downloaded <code>.p8</code> file, pasted whole or as a path such as <code>/data/AuthKey.p8</code>. Use <em>Send test notification</em> in the app's Settings to check it.</span>
+          {% endif %}
           {% if f.env_name == 'NOTIFY_URLS' %}
           <span class="hint-text">One target per line (or comma-separated). Any <a href="https://github.com/caronc/apprise/wiki" target="_blank" rel="noopener">Apprise</a> URL works — <code>discord://</code>, <code>tgram://</code>, <code>mailto://</code>, <code>ntfy://</code>, <code>gotify://</code> and 100+ more — as do raw Discord/Slack/ntfy webhook URLs. Any other <code>http(s)://</code> URL receives a plain JSON POST. Use <em>Save &amp; Send Test</em> below to check them.</span>
           {% endif %}
@@ -318,7 +321,7 @@
       {% for d in app_devices %}
       <div class="device-row">
         <div>
-          <div class="device-name">{{ d.name }}</div>
+          <div class="device-name">{{ d.name }}{% if d.push %} <span class="badge badge-env" title="Gets failed-sync push notifications">🔔 Push</span>{% endif %}</div>
           <div class="device-meta">Signed in {{ d.created }} &nbsp;·&nbsp; last used {{ d.last_used }}{% if d.last_ip %} from {{ d.last_ip }}{% endif %}</div>
         </div>
         <form method="post" action="/settings/apps/{{ d.id }}/revoke" data-confirm="Sign out {{ d.name }}?" onsubmit="return confirm(this.dataset.confirm)"> {# nosemgrep: django-no-csrf-token #}

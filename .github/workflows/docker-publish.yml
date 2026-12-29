@@ -13,9 +13,11 @@ on:
       - 'requirements.txt'
       - 'templates/**'
       - 'static/**'
-      # This workflow also cuts the release (and its android-apk job attaches
-      # the APK), so a merge to master that only changes the app must run it too.
+      # This workflow also cuts the release (its android-apk job attaches the
+      # APK and ios-testflight uploads the iPhone build), so a merge to master
+      # that only changes an app must run it too.
       - 'android/**'
+      - 'ios/**'
 
   workflow_dispatch:
 
@@ -406,3 +408,19 @@ jobs:
       ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
       ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
       ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+
+  # Uploads the iPhone app, built from the new tag, to TestFlight (skipped
+  # with a notice until the App Store Connect secrets are set).
+  ios-testflight:
+    needs: build
+    if: needs.build.outputs.version != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ios.yml
+    with:
+      release-tag: ${{ needs.build.outputs.version }}
+    secrets:
+      APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+      APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+      APP_STORE_CONNECT_KEY: ${{ secrets.APP_STORE_CONNECT_KEY }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}

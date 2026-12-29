@@ -28,6 +28,7 @@ import ipaddress
 import math
 import secrets as _secrets
 import hashlib
+import base64
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import wraps
@@ -41,6 +42,17 @@ try:
     import apprise
 except ImportError:                       # pragma: no cover - optional dependency
     apprise = None
+
+# iPhone push (APNs) needs HTTP/2, which requests can't speak, and ES256
+# signing. Both optional: without them push is simply unavailable.
+try:
+    import httpx
+    from cryptography.hazmat.primitives import hashes as _crypto_hashes
+    from cryptography.hazmat.primitives import serialization as _crypto_serialization
+    from cryptography.hazmat.primitives.asymmetric import ec as _crypto_ec
+    from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature as _decode_dss_signature
+except ImportError:                       # pragma: no cover - optional dependency
+    httpx = None
 
 from flask import Flask, request, jsonify, render_template, session, redirect, url_for, make_response, send_file, \
     has_request_context, Blueprint, g as flask_g
@@ -98,6 +110,10 @@ log = logging.getLogger(__name__)
 # "Unparseable URL" at ERROR for every plain webhook, which is an expected
 # case that falls through to the built-in HTTP sender.
 logging.getLogger('apprise').setLevel(logging.CRITICAL)
+# httpx (iPhone push) logs every request URL at INFO, and an APNs URL ends in
+# the phone's device token. ApnsSender logs the outcomes that matter.
+logging.getLogger('httpx').setLevel(logging.WARNING)
+logging.getLogger('httpcore').setLevel(logging.WARNING)
 
 app = Flask(__name__)
 csrf = CSRFProtect(app)
@@ -337,6 +353,9 @@ AUTO_RETRY_MAX_ATTEMPTS = 10
 # long outage doesn't release a flood of retries.
 AUTO_RETRY_WINDOW = 86400
 
+# The iOS app's bundle id, which APNs calls the topic.
+APNS_DEFAULT_TOPIC = "io.github.johnfawkes.mediaservarrsync"
+
 # When the session cookie carries the Secure attribute. See _SessionInterface.
 SESSION_COOKIE_SECURE_CHOICES = ("auto", "always", "off")
 _SESSION_COOKIE_SECURE_ALIASES = {"true": "always", "1": "always", "yes": "always", "on": "always",
@@ -399,7 +418,8 @@ def load_config():
         PATH_REPLACEMENTS, RCLONE_PATH_REPLACEMENTS, SECTION_MAPPING, \
         NOTIFY_URLS, NOTIFY_ON, NOTIFY_MENTION, NOTIFY_MENTION_ON, SESSION_COOKIE_SECURE, \
         NOTIFIARR_DELIVERY, NOTIFIARR_MENTION_EMOJI, PUBLIC_URL, \
-        AUTO_RETRY, AUTO_RETRY_DELAY, AUTO_RETRY_ATTEMPTS
+        AUTO_RETRY, AUTO_RETRY_DELAY, AUTO_RETRY_ATTEMPTS, \
+        APNS_KEY_ID, APNS_TEAM_ID, APNS_AUTH_KEY, APNS_TOPIC
 
     PLEX_URL        = _cfg_raw("PLEX_URL", "http://127.0.0.1:32400").rstrip('/')
     PLEX_TOKEN      = _cfg_raw("PLEX_TOKEN", "")
@@ -469,6 +489,14 @@ def load_config():
                     NOTIFIARR_DELIVERY)
         NOTIFIARR_DELIVERY = "apprise"
     NOTIFIARR_MENTION_EMOJI = _cfg_raw("NOTIFIARR_MENTION_EMOJI", "").strip()
+
+    # iPhone push notifications through Apple's APNs, with the key from the
+    # Apple Developer account that signs the iOS app. APNS_AUTH_KEY is the
+    # .p8 file's contents (newlines optional) or a path to the file.
+    APNS_KEY_ID   = _cfg_raw("APNS_KEY_ID", "").strip()
+    APNS_TEAM_ID  = _cfg_raw("APNS_TEAM_ID", "").strip()
+    APNS_AUTH_KEY = _cfg_raw("APNS_AUTH_KEY", "").strip()
+    APNS_TOPIC    = _cfg_raw("APNS_TOPIC", "").strip() or APNS_DEFAULT_TOPIC
 
     # Rclone — set USE_RCLONE=false to skip all rclone calls entirely
     USE_RCLONE        = _cfg_raw("USE_RCLONE", "false").strip().lower() in ("1", "true", "yes")
@@ -740,12 +768,12 @@ class SyncHistory:
         with self._lock:
             self._retention_days = retention_days
 
-    def add(self, entry: dict):
-        """Add a sync entry and prune old records."""
+    def add(self, entry: dict) -> int:
+        """Add a sync entry and prune old records. Returns the new entry's id."""
         with self._lock:
             cutoff = time.time() - (self._retention_days * 86400)
             with sqlite3.connect(self._db_path) as conn:
-                conn.execute("""
+                cur = conn.execute("""
                     INSERT INTO sync_history
                         (ts, label, path, status, error, duration_s, created_at, episode, quality,
                          custom_formats, quality_profile, raw_path, retry_of, auto_retry)
@@ -769,6 +797,7 @@ class SyncHistory:
                 # Prune old entries
                 conn.execute("DELETE FROM sync_history WHERE created_at < ?", (cutoff,))
                 conn.commit()
+                return cur.lastrowid
 
     def get_recent(self, limit: int = 50, offset: int = 0,
                    search: str = "", status_filter: str = "",
@@ -1722,8 +1751,12 @@ def notify_sync_result(entry: dict) -> None:
     """Queue a notification for a finished sync, honouring NOTIFY_ON.
 
     Dispatched on its own daemon thread: a slow or unreachable webhook must
-    never hold up the single sync worker.
+    never hold up the single sync worker. A failure is also pushed to the
+    iPhones that asked for alerts, whatever NOTIFY_ON says: they opted in.
     """
+    if entry.get("status") == "error" and push_configured():
+        threading.Thread(target=push_sync_failure, args=(dict(entry),),
+                         daemon=True, name="push").start()
     if not NOTIFY_URLS or NOTIFY_ON == "off":
         return
     if NOTIFY_ON == "error" and entry.get("status") != "error":
@@ -1839,7 +1872,7 @@ def sync_worker():
                 "retry_of": task.retry_of,
                 "auto_retry": task.auto_retry,
             }
-            history.add(entry)
+            entry["id"] = history.add(entry)
             notify_sync_result(entry)
             sync_queue.task_done()
 
@@ -3620,6 +3653,12 @@ SETTINGS_SPEC = [
     ("NOTIFIARR_DELIVERY", "NOTIFIARR_DELIVERY", "Notifiarr Delivery", "choice", "Notifications", ""),
     ("NOTIFIARR_MENTION_EMOJI", "NOTIFIARR_MENTION_EMOJI", "Notifiarr Mention Emoji", "text",
      "Notifications", "e.g. 🔔 — blank for none (Direct delivery only)"),
+
+    ("APNS_KEY_ID", "APNS_KEY_ID", "APNs Key ID", "text", "iPhone Push", "ABC123DEFG"),
+    ("APNS_TEAM_ID", "APNS_TEAM_ID", "Apple Team ID", "text", "iPhone Push", "DEF456GHIJ"),
+    ("APNS_AUTH_KEY", "APNS_AUTH_KEY", "APNs Auth Key (.p8)", "password", "iPhone Push",
+     "-----BEGIN PRIVATE KEY----- … or /data/AuthKey.p8"),
+    ("APNS_TOPIC", "APNS_TOPIC", "App Bundle ID", "text", "iPhone Push", APNS_DEFAULT_TOPIC),
 ]
 
 # Allowed values for "choice" fields, keyed by env name.
@@ -3709,6 +3748,18 @@ def _validate_setting(env_name: str, kind: str, label: str, raw: str) -> tuple:
         if u.scheme not in ("http", "https") or not u.netloc or u.query or u.fragment or u.params:
             return "", f"{label} must be a web address like https://sync.example.com"
         return raw.rstrip("/"), None
+
+    if env_name == "APNS_AUTH_KEY" and raw:
+        try:
+            _load_apns_key(raw)
+        except ValueError as exc:
+            return "", f"{label}: {exc}"
+        return raw, None
+
+    if env_name in ("APNS_KEY_ID", "APNS_TEAM_ID") and raw:
+        if not re.fullmatch(r"[A-Z0-9]{10}", raw):
+            return "", f"{label} is the 10-character id from your Apple Developer account, like ABC123DEFG"
+        return raw, None
 
     if env_name == "AUTO_RETRY_ATTEMPTS" and raw:
         if not raw.isdigit() or not 1 <= int(raw) <= AUTO_RETRY_MAX_ATTEMPTS:
@@ -3822,7 +3873,8 @@ def _app_devices_view_model() -> list:
     def fmt(ts):
         return datetime.fromtimestamp(ts, LOCAL_TZ).strftime("%Y-%m-%d %H:%M") if ts else "never"
     return [{"id": d["id"], "name": d["name"], "created": fmt(d["created_at"]),
-             "last_used": fmt(d["last_used_at"]), "last_ip": d["last_ip"] or ""}
+             "last_used": fmt(d["last_used_at"]), "last_ip": d["last_ip"] or "",
+             "push": bool(d.get("push"))}
             for d in api_tokens.list()]
 
 
@@ -4340,6 +4392,13 @@ class ApiTokenStore:
                     last_ip TEXT
                 )
             """)
+            # An iPhone's APNs device token, and whether it came from a
+            # production (TestFlight/App Store) or sandbox (Xcode) build.
+            existing = {r[1] for r in conn.execute("PRAGMA table_info(api_tokens)")}
+            if "push_token" not in existing:
+                conn.execute("ALTER TABLE api_tokens ADD COLUMN push_token TEXT")
+            if "push_env" not in existing:
+                conn.execute("ALTER TABLE api_tokens ADD COLUMN push_env TEXT")
             conn.commit()
 
     @staticmethod
@@ -4352,7 +4411,7 @@ class ApiTokenStore:
         with self._lock, sqlite3.connect(self._db_path) as conn:
             cur = conn.execute(
                 "INSERT INTO api_tokens (name, token_hash, created_at) VALUES (?, ?, ?)",
-                ((name or "Android device")[:100], self._hash(token), time.time()))
+                ((name or "App device")[:100], self._hash(token), time.time()))
             conn.commit()
             return cur.lastrowid, token
 
@@ -4377,7 +4436,41 @@ class ApiTokenStore:
         with self._lock, sqlite3.connect(self._db_path) as conn:
             conn.row_factory = sqlite3.Row
             return [dict(r) for r in conn.execute(
-                "SELECT id, name, created_at, last_used_at, last_ip FROM api_tokens ORDER BY id DESC")]
+                "SELECT id, name, created_at, last_used_at, last_ip, push_token IS NOT NULL AS push"
+                " FROM api_tokens ORDER BY id DESC")]
+
+    def set_push(self, token_id: int, push_token: str, env: str):
+        """Store a device's APNs token. A phone that signed in again has a new
+        row, so the same APNs token is taken off any other row: one push each."""
+        with self._lock, sqlite3.connect(self._db_path) as conn:
+            conn.execute("UPDATE api_tokens SET push_token = NULL, push_env = NULL"
+                         " WHERE push_token = ? AND id != ?", (push_token, token_id))
+            conn.execute("UPDATE api_tokens SET push_token = ?, push_env = ? WHERE id = ?",
+                         (push_token, env, token_id))
+            conn.commit()
+
+    def clear_push(self, token_id: int = None, push_token: str = None):
+        """Forget a device's APNs token, by row or by the token APNs rejected."""
+        with self._lock, sqlite3.connect(self._db_path) as conn:
+            if token_id is not None:
+                conn.execute("UPDATE api_tokens SET push_token = NULL, push_env = NULL WHERE id = ?", (token_id,))
+            if push_token:
+                conn.execute("UPDATE api_tokens SET push_token = NULL, push_env = NULL"
+                             " WHERE push_token = ?", (push_token,))
+            conn.commit()
+
+    def push_target(self, token_id: int):
+        """(push_token, env) for one device, or None."""
+        with self._lock, sqlite3.connect(self._db_path) as conn:
+            row = conn.execute("SELECT push_token, push_env FROM api_tokens WHERE id = ?"
+                               " AND push_token IS NOT NULL", (token_id,)).fetchone()
+            return tuple(row) if row else None
+
+    def push_targets(self) -> list:
+        """[(device id, push_token, env)] for every device that wants alerts."""
+        with self._lock, sqlite3.connect(self._db_path) as conn:
+            return [tuple(r) for r in conn.execute(
+                "SELECT id, push_token, push_env FROM api_tokens WHERE push_token IS NOT NULL")]
 
     def revoke(self, token_id: int) -> bool:
         with self._lock, sqlite3.connect(self._db_path) as conn:
@@ -4387,6 +4480,183 @@ class ApiTokenStore:
 
 
 api_tokens = ApiTokenStore()
+
+
+# ---------------------------------------------------------------------------
+# iPhone push notifications (APNs)
+# ---------------------------------------------------------------------------
+
+APNS_HOSTS = {"production": "https://api.push.apple.com",
+              "sandbox": "https://api.sandbox.push.apple.com"}
+# Apple wants a provider token reused for 20–60 minutes, not one per push.
+APNS_TOKEN_LIFETIME = 45 * 60
+_PEM_BEGIN = "-----BEGIN PRIVATE KEY-----"
+_PEM_END = "-----END PRIVATE KEY-----"
+# A .p8 key is about 250 bytes; nothing longer is read or parsed.
+_APNS_KEY_MAX = 16 * 1024
+# A key given as a path must live in the data volume or in Docker secrets.
+_APNS_KEY_DIRS = tuple(os.path.realpath(d) for d in ("/data", "/run/secrets"))
+
+
+def _apns_key_path(text: str):
+    """The resolved path if it's inside an allowed directory, else None."""
+    # os.path.realpath + startswith is CodeQL's recognised path-injection sanitizer.
+    path = os.path.realpath(text)
+    for root in _APNS_KEY_DIRS:
+        if path.startswith(root + os.sep):
+            return path
+    return None
+
+
+def _load_apns_key(raw: str):
+    """The APNs signing key from a .p8 file's contents or a path to it.
+
+    A browser's password field drops line breaks from a pasted key, so the
+    PEM body is re-wrapped before parsing. Raises ValueError with a message
+    fit to show, never the key itself.
+    """
+    if httpx is None:
+        raise ValueError("this server is missing the httpx and cryptography packages push needs")
+    text = (raw or "").strip()[:_APNS_KEY_MAX]
+    if text.startswith("/"):
+        path = _apns_key_path(text)
+        if path is None:
+            raise ValueError("put the key file in /data (or /run/secrets) and give its full path")
+        try:
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read(_APNS_KEY_MAX)
+        except (OSError, UnicodeDecodeError):
+            raise ValueError("that file can't be read") from None
+    # Plain string search: a regex here is quadratic on text with many BEGIN lines.
+    start = text.find(_PEM_BEGIN)
+    end = text.find(_PEM_END, start + len(_PEM_BEGIN)) if start >= 0 else -1
+    if end < 0:
+        raise ValueError("paste the whole .p8 file, from -----BEGIN PRIVATE KEY----- to the END line")
+    body = "".join(text[start + len(_PEM_BEGIN):end].split())
+    pem = _PEM_BEGIN + "\n" + "\n".join(body[i:i + 64] for i in range(0, len(body), 64)) + "\n" + _PEM_END + "\n"
+    try:
+        key = _crypto_serialization.load_pem_private_key(pem.encode("ascii"), password=None)
+    except (ValueError, TypeError, UnicodeEncodeError):
+        raise ValueError("that isn't a valid APNs key") from None
+    if not isinstance(key, _crypto_ec.EllipticCurvePrivateKey) or key.curve.name != "secp256r1":
+        raise ValueError("that isn't an APNs key (it should be an ES256 / P-256 key)")
+    return key
+
+
+def push_configured() -> bool:
+    """True when this server can send iPhone pushes."""
+    return bool(httpx is not None and APNS_KEY_ID and APNS_TEAM_ID and APNS_AUTH_KEY and APNS_TOPIC)
+
+
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _apns_jwt(key, key_id: str, team_id: str, issued_at: int) -> str:
+    """An ES256 provider token: JOSE wants the raw r||s signature, not DER."""
+    header = _b64url(json.dumps({"alg": "ES256", "kid": key_id}, separators=(",", ":")).encode())
+    claims = _b64url(json.dumps({"iss": team_id, "iat": issued_at}, separators=(",", ":")).encode())
+    signing_input = f"{header}.{claims}".encode("ascii")
+    r, s = _decode_dss_signature(key.sign(signing_input, _crypto_ec.ECDSA(_crypto_hashes.SHA256())))
+    return f"{header}.{claims}.{_b64url(r.to_bytes(32, 'big') + s.to_bytes(32, 'big'))}"
+
+
+class ApnsSender:
+    """Sends pushes over one reused HTTP/2 connection, as Apple asks."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._client = None
+        self._token = None          # (config it was made for, issued_at, jwt)
+        self.transport = None       # tests swap in an httpx.MockTransport
+
+    def _provider_token(self) -> str:
+        config = (APNS_KEY_ID, APNS_TEAM_ID, APNS_AUTH_KEY)
+        now = int(time.time())
+        if not self._token or self._token[0] != config or now - self._token[1] > APNS_TOKEN_LIFETIME:
+            key = _load_apns_key(APNS_AUTH_KEY)
+            self._token = (config, now, _apns_jwt(key, APNS_KEY_ID, APNS_TEAM_ID, now))
+        return self._token[2]
+
+    def forget_token(self):
+        with self._lock:
+            self._token = None
+
+    def send(self, device_token: str, env: str, payload: dict, collapse_id: str = "") -> tuple:
+        """Returns (status_code, reason). status 0 means Apple wasn't reached."""
+        with self._lock:
+            try:
+                jwt = self._provider_token()
+            except ValueError as exc:
+                log.error("[PUSH] APNs key problem: %s", exc)
+                return 0, "BadKey"
+            if self._client is None:
+                self._client = httpx.Client(http2=True, timeout=15, transport=self.transport)
+            headers = {"authorization": f"bearer {jwt}", "apns-topic": APNS_TOPIC,
+                       "apns-push-type": "alert", "apns-priority": "10"}
+            if collapse_id:
+                headers["apns-collapse-id"] = collapse_id[:64]
+            url = f"{APNS_HOSTS.get(env, APNS_HOSTS['production'])}/3/device/{device_token}"
+            try:
+                r = self._client.post(url, headers=headers, content=json.dumps(payload).encode("utf-8"))
+            except Exception as exc:
+                log.error("[PUSH] Couldn't reach APNs: %s", exc)
+                try:
+                    self._client.close()
+                except Exception:
+                    pass
+                self._client = None
+                return 0, "Unreachable"
+        reason = ""
+        if r.status_code != 200:
+            try:
+                reason = str(r.json().get("reason", ""))[:64]
+            except ValueError:
+                reason = ""
+        return r.status_code, reason
+
+
+apns = ApnsSender()
+
+# APNs reasons that mean the device token will never work again.
+_APNS_DEAD_TOKEN = {"BadDeviceToken", "Unregistered", "DeviceTokenNotForTopic", "ExpiredToken"}
+
+
+def _push(device_id: int, device_token: str, env: str, payload: dict, collapse_id: str = "") -> tuple:
+    """Send one push and act on Apple's answer. Returns (status, reason)."""
+    status, reason = apns.send(device_token, env, payload, collapse_id)
+    if status == 200:
+        return status, reason
+    if status == 410 or reason in _APNS_DEAD_TOKEN:
+        api_tokens.clear_push(push_token=device_token)
+        log.info("[PUSH] Device #%d's notification token is no longer valid (%s); removed it",
+                 device_id, reason or status)
+    elif reason in ("InvalidProviderToken", "ExpiredProviderToken"):
+        apns.forget_token()
+        log.error("[PUSH] Apple refused the APNs key (%s): check APNS_KEY_ID, APNS_TEAM_ID and the key", reason)
+    elif status:
+        log.warning("[PUSH] APNs answered %d %s for device #%d", status, reason, device_id)
+    return status, reason
+
+
+def _push_failure_payload(entry: dict) -> dict:
+    folder = (entry.get("path") or "").rstrip("/").rsplit("/", 1)[-1] or entry.get("path") or "a folder"
+    display, _eps, _rich = _parse_episode_field(entry.get("episode", ""))
+    what = f"{folder} · {display}" if display else folder
+    error = (entry.get("error") or "").strip()
+    body = f"{what}: {error[:180]}" if error else what
+    return {"aps": {"alert": {"title": f"{entry.get('label') or 'Sync'} sync failed", "body": body},
+                    "sound": "default", "category": "SYNC_FAILED", "thread-id": "sync-failures"},
+            "history_id": entry.get("id") or 0}
+
+
+def push_sync_failure(entry: dict) -> None:
+    """Push a failed sync to every iPhone that registered for alerts."""
+    if not push_configured():
+        return
+    payload = _push_failure_payload(entry)
+    for device_id, device_token, env in api_tokens.push_targets():
+        _push(device_id, device_token, env, payload, collapse_id=f"sync-{entry.get('id') or ''}")
 
 
 class _LoginThrottle:
@@ -4459,7 +4729,7 @@ def requires_token(f):
 
 def _issue_app_token(device_name: str) -> dict:
     token_id, token = api_tokens.create(device_name)
-    log.info("[APP] Signed in: %s (device #%d)", (device_name or "Android device")[:100], token_id)
+    log.info("[APP] Signed in: %s (device #%d)", (device_name or "App device")[:100], token_id)
     return {"token": token, "device_id": token_id}
 
 
@@ -4467,7 +4737,7 @@ def _issue_app_token(device_name: str) -> dict:
 def v1_info():
     """Unauthenticated: lets the app confirm it found this server."""
     return jsonify({"app": "media-servarr-sync", "api_version": 1,
-                    "plex_sign_in": bool(PLEX_TOKEN)})
+                    "plex_sign_in": bool(PLEX_TOKEN), "push": push_configured()})
 
 
 @api_v1.route("/auth/login", methods=["POST"])
@@ -4546,6 +4816,62 @@ def v1_logout():
     api_tokens.revoke(flask_g.app_device["id"])
     log.info("[APP] Signed out: %s (device #%d)", flask_g.app_device["name"], flask_g.app_device["id"])
     return jsonify({"status": "ok"})
+
+
+_PUSH_TOKEN = re.compile(r"[0-9a-fA-F]{32,200}")
+# Plain words for the APNs refusals worth explaining.
+_APNS_REASON_TEXT = {
+    "BadDeviceToken": "this phone's token is for the other APNs environment. Xcode builds use sandbox, TestFlight uses production",
+    "DeviceTokenNotForTopic": "the App Bundle ID in Settings → iPhone Push doesn't match the app",
+    "Unregistered": "the app is no longer registered on this phone",
+    "InvalidProviderToken": "the APNs Key ID, Team ID or key is wrong",
+    "TopicDisallowed": "the APNs key isn't allowed to send to this App Bundle ID",
+}
+
+
+@api_v1.route("/push/register", methods=["POST"])
+@requires_token
+def v1_push_register():
+    """Store this device's APNs token so failed syncs are pushed to it."""
+    data = request.get_json(silent=True) or {}
+    token = str(data.get("token", "")).strip()
+    env = str(data.get("environment", "production")).strip().lower()
+    if not _PUSH_TOKEN.fullmatch(token):
+        return _api_error(400, "token must be the device's APNs token in hex")
+    if env not in APNS_HOSTS:
+        return _api_error(400, "environment must be production or sandbox")
+    api_tokens.set_push(flask_g.app_device["id"], token.lower(), env)
+    log.info("[PUSH] %s registered for failure alerts (%s)", flask_g.app_device["name"], env)
+    return jsonify({"status": "ok", "push": push_configured()})
+
+
+@api_v1.route("/push/unregister", methods=["POST"])
+@requires_token
+def v1_push_unregister():
+    api_tokens.clear_push(token_id=flask_g.app_device["id"])
+    return jsonify({"status": "ok"})
+
+
+@api_v1.route("/push/test", methods=["POST"])
+@requires_token
+def v1_push_test():
+    """Send this device a test push, so the APNs setup can be checked from the app."""
+    if not push_configured():
+        return _api_error(409, "Push isn't set up on this server yet. Add the APNs key under Settings → iPhone Push.")
+    target = api_tokens.push_target(flask_g.app_device["id"])
+    if not target:
+        return _api_error(409, "This device hasn't registered for notifications. Turn on failure alerts first.")
+    status, reason = _push(flask_g.app_device["id"], target[0], target[1], {
+        "aps": {"alert": {"title": "Test notification",
+                          "body": "Failure alerts from Media Servarr Sync will arrive like this."},
+                "sound": "default"}})
+    if status == 200:
+        return jsonify({"status": "ok", "message": "Test notification sent"})
+    if status == 0:
+        return _api_error(502, "Couldn't reach Apple's push service. Check the server's internet connection."
+                          if reason == "Unreachable" else
+                          "The APNs key couldn't be used. Check it in Settings → iPhone Push.")
+    return _api_error(502, f"Apple refused the notification: {_APNS_REASON_TEXT.get(reason, reason or f'HTTP {status}')}.")
 
 
 def _history_item_json(item: dict, retrying: set, auto_pending: dict = None) -> dict:
