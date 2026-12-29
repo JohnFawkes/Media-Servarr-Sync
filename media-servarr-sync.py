@@ -4490,7 +4490,22 @@ APNS_HOSTS = {"production": "https://api.push.apple.com",
               "sandbox": "https://api.sandbox.push.apple.com"}
 # Apple wants a provider token reused for 20–60 minutes, not one per push.
 APNS_TOKEN_LIFETIME = 45 * 60
-_PEM_BODY = re.compile(r"-----BEGIN PRIVATE KEY-----(.*?)-----END PRIVATE KEY-----", re.S)
+_PEM_BEGIN = "-----BEGIN PRIVATE KEY-----"
+_PEM_END = "-----END PRIVATE KEY-----"
+# A .p8 key is about 250 bytes; nothing longer is read or parsed.
+_APNS_KEY_MAX = 16 * 1024
+# A key given as a path must live in the data volume or in Docker secrets.
+_APNS_KEY_DIRS = tuple(os.path.realpath(d) for d in ("/data", "/run/secrets"))
+
+
+def _apns_key_path(text: str):
+    """The resolved path if it's inside an allowed directory, else None."""
+    # os.path.realpath + startswith is CodeQL's recognised path-injection sanitizer.
+    path = os.path.realpath(text)
+    for root in _APNS_KEY_DIRS:
+        if path.startswith(root + os.sep):
+            return path
+    return None
 
 
 def _load_apns_key(raw: str):
@@ -4502,19 +4517,23 @@ def _load_apns_key(raw: str):
     """
     if httpx is None:
         raise ValueError("this server is missing the httpx and cryptography packages push needs")
-    text = (raw or "").strip()
+    text = (raw or "").strip()[:_APNS_KEY_MAX]
     if text.startswith("/"):
+        path = _apns_key_path(text)
+        if path is None:
+            raise ValueError("put the key file in /data (or /run/secrets) and give its full path")
         try:
-            with open(text, encoding="utf-8") as fh:
-                text = fh.read()
-        except OSError:
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read(_APNS_KEY_MAX)
+        except (OSError, UnicodeDecodeError):
             raise ValueError("that file can't be read") from None
-    m = _PEM_BODY.search(text)
-    if not m:
+    # Plain string search: a regex here is quadratic on text with many BEGIN lines.
+    start = text.find(_PEM_BEGIN)
+    end = text.find(_PEM_END, start + len(_PEM_BEGIN)) if start >= 0 else -1
+    if end < 0:
         raise ValueError("paste the whole .p8 file, from -----BEGIN PRIVATE KEY----- to the END line")
-    body = re.sub(r"\s+", "", m.group(1))
-    pem = "-----BEGIN PRIVATE KEY-----\n" + "\n".join(body[i:i + 64] for i in range(0, len(body), 64)) \
-          + "\n-----END PRIVATE KEY-----\n"
+    body = "".join(text[start + len(_PEM_BEGIN):end].split())
+    pem = _PEM_BEGIN + "\n" + "\n".join(body[i:i + 64] for i in range(0, len(body), 64)) + "\n" + _PEM_END + "\n"
     try:
         key = _crypto_serialization.load_pem_private_key(pem.encode("ascii"), password=None)
     except (ValueError, TypeError, UnicodeEncodeError):

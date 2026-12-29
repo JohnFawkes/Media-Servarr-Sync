@@ -134,7 +134,7 @@ All configuration is done via environment variables (or a `.env` file in the pro
 | `PUBLIC_URL` | | — | The address people outside your network use to reach this server, e.g. `https://sync.example.com`. Invite links use it, so a link copied from the app, or from the dashboard opened on a LAN address, still works for the person you send it to. Unset, links use the address the page or app is connected to |
 | `APNS_KEY_ID` | | — | Key ID of the Apple push (APNs) key, for iPhone failure alerts. See [Failure alerts on iPhone](#failure-alerts-on-iphone) |
 | `APNS_TEAM_ID` | | — | Apple Developer Team ID that owns the key |
-| `APNS_AUTH_KEY` | | — | The key itself: the `.p8` file's text, or a path to it such as `/data/AuthKey_ABC123DEFG.p8` |
+| `APNS_AUTH_KEY` | | — | The key itself: the `.p8` file's text, or a path to it in `/data` or `/run/secrets`, such as `/data/AuthKey_ABC123DEFG.p8` |
 | `APNS_TOPIC` | | `io.github.johnfawkes.mediaservarrsync` | Bundle ID of the iPhone app. Change it only for a build under your own bundle ID |
 | `MEDIA_ROOT` | | `/mnt/media` | Host path to your media root, mounted into the container (only needed if `MINIMUM_AGE > 0`) |
 | `CONTAINER_MEDIA` | | `/mnt/media` | Path **inside this container** where `MEDIA_ROOT` is mounted — must match the path Plex uses to see your files |
@@ -501,7 +501,7 @@ iPhones can't check the server in the background the way the Android app does, s
 The server needs an APNs key for that, set under **Settings → iPhone Push** on the dashboard or with the `APNS_*` variables:
 
 1. In the [Apple Developer account](https://developer.apple.com/account/resources/authkeys/list) that publishes the app, open **Certificates, Identifiers & Profiles → Keys**, add a key with **Apple Push Notifications service (APNs)** enabled, and download the `.p8` file (Apple lets you download it only once).
-2. Enter the key's **Key ID**, your **Team ID** (top right of the developer site), and the `.p8` file's text, or put the file in the data volume and enter its path, e.g. `/data/AuthKey_ABC123DEFG.p8`.
+2. Enter the key's **Key ID**, your **Team ID** (top right of the developer site), and the `.p8` file's text, or put the file in the data volume (or a Docker secret) and enter its path, e.g. `/data/AuthKey_ABC123DEFG.p8`. Paths outside `/data` and `/run/secrets` are refused.
 
 **Apple only delivers a push sent with a key from the same team that signed the app.** A server can therefore send alerts to a TestFlight build only if it holds that team's key, which in practice means servers run by whoever publishes the build. To send alerts from your own server to a build from someone else's account, publish your own build (below) under your own team and bundle ID, and set `APNS_TOPIC` to that bundle ID. Everything else in the app works with any server.
 
