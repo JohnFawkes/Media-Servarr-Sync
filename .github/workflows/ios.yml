@@ -1,0 +1,245 @@
+name: iOS
+
+# Tests and builds the iPhone app (ios/) on changes to it, and uploads a build
+# to TestFlight for each release. Releases are cut by docker-publish.yml, which
+# calls this workflow with the new tag; run it by hand with "Upload to
+# TestFlight" ticked to send the current branch to testers.
+#
+# The upload needs four repository secrets (see "iPhone app" in README.md):
+# APP_STORE_CONNECT_KEY_ID, APP_STORE_CONNECT_ISSUER_ID, APP_STORE_CONNECT_KEY
+# and APPLE_TEAM_ID. Without them the upload is skipped with a notice.
+on:
+  push:
+    branches: [ "main", "master", "dev" ]
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios.yml'
+
+  pull_request:
+    branches: [ "main", "master", "dev" ]
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios.yml'
+
+  workflow_dispatch:
+    inputs:
+      testflight:
+        description: 'Upload this build to TestFlight'
+        required: false
+        type: boolean
+        default: false
+
+  workflow_call:
+    inputs:
+      release-tag:
+        required: true
+        type: string
+    secrets:
+      APP_STORE_CONNECT_KEY_ID:
+        required: false
+      APP_STORE_CONNECT_ISSUER_ID:
+        required: false
+      APP_STORE_CONNECT_KEY:
+        required: false
+      APPLE_TEAM_ID:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: ${{ !inputs.release-tag }}
+    # App Store Connect only takes builds made with the iOS 26 SDK or later.
+    runs-on: macos-26
+    timeout-minutes: 40
+    concurrency:
+      group: ios-check-${{ github.ref }}
+      cancel-in-progress: true
+    defaults:
+      run:
+        working-directory: ios
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Test ServarrKit (models, API client, screen logic)
+        working-directory: ios/ServarrKit
+        run: swift test
+
+      - name: Generate the Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build the app for the simulator
+        run: |
+          set -o pipefail
+          mkdir -p build
+          xcodebuild build \
+            -project ServarrSync.xcodeproj \
+            -scheme ServarrSync \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            | tee build/xcodebuild.log | grep -E '(error|warning):|BUILD (SUCCEEDED|FAILED)' || true
+          grep -q 'BUILD SUCCEEDED' build/xcodebuild.log
+
+      - name: Upload build log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-build-log
+          path: ios/build/xcodebuild.log
+          retention-days: 14
+
+  testflight:
+    if: ${{ inputs.release-tag || inputs.testflight }}
+    runs-on: macos-26
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: ios
+
+    steps:
+      - name: Check for App Store Connect secrets
+        id: secrets
+        working-directory: .
+        env:
+          KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          KEY: ${{ secrets.APP_STORE_CONNECT_KEY }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -z "${KEY_ID}" ] || [ -z "${ISSUER_ID}" ] || [ -z "${KEY}" ] || [ -z "${TEAM_ID}" ]; then
+            echo "::notice::Skipping the TestFlight upload: the App Store Connect secrets aren't set. See \"iPhone app\" in README.md."
+            echo "ready=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "ready=true" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Checkout repository
+        if: steps.secrets.outputs.ready == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.release-tag && format('refs/tags/{0}', inputs.release-tag) || github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Work out the version
+        if: steps.secrets.outputs.ready == 'true'
+        id: version
+        env:
+          TAG: ${{ inputs.release-tag }}
+        run: |
+          if [ -z "${TAG}" ]; then
+            TAG=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || echo v0.0.0)
+          fi
+          if [[ ! "${TAG}" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "::error::The version tag must look like v1.2.3, got '${TAG}'"
+            exit 1
+          fi
+          echo "name=${BASH_REMATCH[1]}" >> "${GITHUB_OUTPUT}"
+          # Unique and increasing for every upload: TestFlight refuses a build
+          # number it has already seen for the same version.
+          echo "build=$(date -u +%Y%m%d.%H%M)" >> "${GITHUB_OUTPUT}"
+
+      - name: Write the App Store Connect key
+        if: steps.secrets.outputs.ready == 'true'
+        env:
+          KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          KEY: ${{ secrets.APP_STORE_CONNECT_KEY }}
+        run: |
+          KEY_PATH="${RUNNER_TEMP}/AuthKey_${KEY_ID}.p8"
+          # Accept the .p8 file's text as is, or base64 of it.
+          if printf '%s' "${KEY}" | grep -q 'BEGIN PRIVATE KEY'; then
+            printf '%s\n' "${KEY}" > "${KEY_PATH}"
+          else
+            printf '%s' "${KEY}" | base64 -d > "${KEY_PATH}"
+          fi
+          chmod 600 "${KEY_PATH}"
+          echo "KEY_PATH=${KEY_PATH}" >> "${GITHUB_ENV}"
+
+      - name: Archive
+        if: steps.secrets.outputs.ready == 'true'
+        env:
+          KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          VERSION: ${{ steps.version.outputs.name }}
+          BUILD: ${{ steps.version.outputs.build }}
+        run: |
+          set -o pipefail
+          brew install xcodegen
+          xcodegen generate
+          mkdir -p build
+          xcodebuild archive \
+            -project ServarrSync.xcodeproj \
+            -scheme ServarrSync \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/ServarrSync.xcarchive \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "${KEY_PATH}" \
+            -authenticationKeyID "${KEY_ID}" \
+            -authenticationKeyIssuerID "${ISSUER_ID}" \
+            DEVELOPMENT_TEAM="${TEAM_ID}" \
+            MARKETING_VERSION="${VERSION}" \
+            CURRENT_PROJECT_VERSION="${BUILD}" \
+            | tee build/archive.log | grep -E '(error|warning):|ARCHIVE (SUCCEEDED|FAILED)' || true
+          grep -q 'ARCHIVE SUCCEEDED' build/archive.log
+
+      - name: Upload to TestFlight
+        if: steps.secrets.outputs.ready == 'true'
+        env:
+          KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -o pipefail
+          cat > build/ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>${TEAM_ID}</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+            <key>uploadSymbols</key><true/>
+          </dict>
+          </plist>
+          EOF
+          xcodebuild -exportArchive \
+            -archivePath build/ServarrSync.xcarchive \
+            -exportPath build/export \
+            -exportOptionsPlist build/ExportOptions.plist \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "${KEY_PATH}" \
+            -authenticationKeyID "${KEY_ID}" \
+            -authenticationKeyIssuerID "${ISSUER_ID}" \
+            | tee build/export.log | grep -E '(error|warning):|EXPORT (SUCCEEDED|FAILED)|Upload' || true
+          grep -q 'EXPORT SUCCEEDED' build/export.log
+          echo "::notice::Uploaded ${{ steps.version.outputs.name }} (${{ steps.version.outputs.build }}) to App Store Connect. It reaches TestFlight once Apple has processed it, usually within half an hour."
+
+      - name: Remove the App Store Connect key
+        if: always() && env.KEY_PATH != ''
+        run: rm -f "${KEY_PATH}"
+
+      - name: Upload logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-testflight-logs
+          path: |
+            ios/build/archive.log
+            ios/build/export.log
+          retention-days: 14

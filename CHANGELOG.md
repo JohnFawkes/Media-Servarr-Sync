@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- **iPhone app** — Servarr Sync for iOS 17 and newer, distributed through TestFlight, with the Android app's tabs: History with Retry, Now Playing, Server, Scan and Invites, plus password or Plex sign-in. Each release uploads a build to TestFlight once the App Store Connect secrets are set (see *iPhone app* in the README).
+- **Failed syncs as iPhone push notifications** — add an Apple push (APNs) key under *Settings → iPhone Push* (or `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_AUTH_KEY`) and turn on alerts in the iPhone app. Each failure is pushed straight away, with a **Retry** button on the notification. The app has **Send test notification**, and *Settings → Connected apps* marks devices that get alerts.
+
+---
+
 ## [v0.33.0] - 2026-12-13
 
 ### Added

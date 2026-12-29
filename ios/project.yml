@@ -1,0 +1,78 @@
+# XcodeGen spec for the iPhone app. Generate the Xcode project with
+#   brew install xcodegen && cd ios && xcodegen generate
+# The .xcodeproj, Info.plist and entitlements it writes are not committed:
+# this file is the source of truth.
+name: ServarrSync
+options:
+  bundleIdPrefix: io.github.johnfawkes
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+
+packages:
+  ServarrKit:
+    path: ServarrKit
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    # CI sets both from the release tag and the build time.
+    MARKETING_VERSION: "0.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+targets:
+  ServarrSync:
+    type: application
+    platform: iOS
+    sources:
+      - path: ServarrSync
+    dependencies:
+      - package: ServarrKit
+    entitlements:
+      path: ServarrSync/ServarrSync.entitlements
+      properties:
+        # Export for App Store Connect switches this to production.
+        aps-environment: development
+    info:
+      path: ServarrSync/Info.plist
+      properties:
+        CFBundleDisplayName: Servarr Sync
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        ITSAppUsesNonExemptEncryption: false
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        UIUserInterfaceStyle: Dark
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        # Servers are self-hosted: often plain http on the LAN, sometimes
+        # plain http on a public name. NSAllowsLocalNetworking isn't set
+        # because its presence makes iOS ignore NSAllowsArbitraryLoads.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        NSLocalNetworkUsageDescription: Servarr Sync connects to your Media Servarr Sync server on your local network.
+    settings:
+      base:
+        PRODUCT_NAME: ServarrSync
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.johnfawkes.mediaservarrsync
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        CODE_SIGN_STYLE: Automatic
+        GENERATE_INFOPLIST_FILE: NO
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+
+schemes:
+  ServarrSync:
+    build:
+      targets:
+        ServarrSync: all
+    run:
+      config: Debug
+    archive:
+      config: Release
